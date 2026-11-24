@@ -1,0 +1,17 @@
+services:
+  aws-mcp:
+    build: .
+    restart: unless-stopped
+    volumes:
+      - ${AWSCREDS_HOST_DIR:-/awscreds}:/awscreds:ro
+    environment:
+      - HTTPS_PROXY
+      - NO_PROXY
+    networks: [agents, egress]
+
+networks:
+  # Agent containers join only this network: they reach aws-mcp but have no route to AWS.
+  agents:
+    name: aws-mcp-agents
+    internal: true
+  egress: {}

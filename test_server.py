@@ -1,0 +1,83 @@
+import json
+
+from botocore.credentials import Credentials
+
+import server
+
+
+def test_scope_parsing():
+    auth = ("AWS4-HMAC-SHA256 Credential=innocraftnonprod/20261124/eu-central-1/s3/aws4_request, "
+            "SignedHeaders=host;x-amz-date, Signature=abc")
+    assert server.SCOPE.search(auth).groups() == ("innocraftnonprod", "eu-central-1", "s3")
+
+
+def test_endpoint_global_and_regional():
+    assert server.endpoint("iam", "eu-central-1") == ("iam.amazonaws.com", "us-east-1")
+    assert server.endpoint("logs", "eu-west-3") == ("logs.eu-west-3.amazonaws.com", "eu-west-3")
+
+
+def test_action_and_deny():
+    assert server.action({"x-amz-target": "Logs_20140328.StartLiveTail"}, {}, b"") == "StartLiveTail"
+    form = {"content-type": "application/x-www-form-urlencoded; charset=utf-8"}
+    assert server.action(form, {}, b"Action=AssumeRole&Version=2011-06-15") == "AssumeRole"
+    assert ("sts", "AssumeRole") in server.DENY and ("sts", "GetCallerIdentity") not in server.DENY
+
+
+def test_get_object_detection():
+    assert server.get_object_key("GET", "s3", "/b/dir/k.json", {"x-id": ["GetObject"]}) == "dir/k.json"
+    assert server.get_object_key("GET", "s3", "/b/k", {"versionId": ["1"]}) == "k"
+    assert server.get_object_key("GET", "s3", "/b", {"list-type": ["2"]}) is None
+    assert server.get_object_key("GET", "s3", "/b/k", {"tagging": [""]}) is None
+    assert server.get_object_key("HEAD", "s3", "/b/k", {}) is None
+
+
+def test_whole_range():
+    assert server.whole("bytes 0-49/50")
+    assert not server.whole("bytes 0-49/100") and not server.whole("bytes 10-49/50") and not server.whole("")
+
+
+def test_is_text():
+    assert server.is_text("héllo".encode()[:2])  # cut inside a multi-byte char is still text
+    assert not server.is_text(b"PK\x03\x04\x00\x00")
+    assert not server.is_text(b"\xff\xfe\xfa")
+
+
+def test_mask_then_unmask_round_trip():
+    real = "alice.roundtrip@corp.example.org"
+    out = json.loads(server.mask(json.dumps({"events": [{"message": f"login {real}"}]}), "json"))
+    synthetic = out["events"][0]["message"].split()[-1]
+    assert synthetic != real
+    req = json.dumps({"filterPattern": f'"{synthetic}"', "other": f"{synthetic}x"})
+    back = json.loads(server.unmask(req))
+    assert back["filterPattern"] == f'"{real}"' and back["other"] == f"{synthetic}x"  # whole tokens only
+
+
+def test_mask_api_keeps_tokens():
+    tok = "Bxkq6kVGFtq2y_MoigeqscPOdhXVbhiVtLoAmXb5jCrI7aBRZIa7cbNWBEu1tRhIUQ3ICbXBf0bKKrhWRP31K22sMMPcwNMtdYJUf"
+    out = json.loads(server.mask_api(json.dumps({"events": [{"message": "x carol.tok@corp.example.org"}],
+                                                 "nextToken": tok, "nextForwardToken": "f/1"})))
+    assert out["nextToken"] == tok and out["nextForwardToken"] == "f/1"
+    assert "carol.tok@corp.example.org" not in out["events"][0]["message"]
+
+
+def test_mask_bad_json_falls_back_to_text():
+    assert "bob.fallback@corp.example.org" not in server.mask("{not json bob.fallback@corp.example.org", "json")
+
+
+def test_list_accounts(tmp_path, monkeypatch):
+    d = tmp_path / "acme_123456789012"
+    d.mkdir()
+    (d / "creds.json").write_text("{}")
+    (d / "config").write_text("[default]\nregion = eu-west-3\n")
+    monkeypatch.setattr(server, "CREDS_DIR", tmp_path)
+    r = server.list_accounts()
+    assert r["accounts"] == [{"name": "acme", "account_id": "123456789012", "region": "eu-west-3"}]
+    assert "[profile acme]" in r["aws_config"] and "aws_access_key_id = acme" in r["aws_credentials"]
+
+
+def test_resign_uses_real_key():
+    from botocore.auth import SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    r = AWSRequest(method="POST", url="https://logs.eu-west-3.amazonaws.com/", data=b"{}", headers={})
+    SigV4Auth(Credentials("AKIAREAL", "secret", "tok"), "logs", "eu-west-3").add_auth(r)
+    assert "Credential=AKIAREAL/" in r.headers["Authorization"] and r.headers["X-Amz-Security-Token"] == "tok"

@@ -1,0 +1,142 @@
+# aws-mcp specification
+
+## Purpose
+
+An LLM agent runs in its own container. It must call AWS in several accounts using the unmodified `aws` CLI, boto3, or any other AWS SDK. Three rules apply:
+
+- The agent never holds real AWS credentials.
+- Personal data in data-bearing responses is masked with [nonnymizer](https://github.com/krezreb/nonnymizer) before the agent sees it.
+- The agent can list the accounts it may use and pick one per call.
+
+aws-mcp is one Docker container. It runs two listeners:
+
+| Port | Role |
+| - | - |
+| 8080 | SigV4 re-signing proxy for AWS API calls |
+| 8000 | MCP server (streamable HTTP at `/mcp`) with a `list_accounts` tool |
+
+Neither listener has authentication. Only containers on the same private Docker network can reach them.
+
+## How the agent calls AWS
+
+The agent writes the config returned by `list_accounts` to `~/.aws/config` and `~/.aws/credentials`:
+
+```ini
+# ~/.aws/config
+[profile innocraftnonprod]
+region = eu-central-1
+endpoint_url = http://aws-mcp:8080
+s3 =
+  multipart_threshold = 64MB
+
+# ~/.aws/credentials
+[innocraftnonprod]
+aws_access_key_id = innocraftnonprod
+aws_secret_access_key = unused
+```
+
+The agent's code then runs unchanged, selecting an account by profile:
+
+```bash
+aws --profile innocraftnonprod s3 cp s3://bucket/app.log -
+```
+
+```python
+boto3.Session(profile_name="innocraftnonprod").client("logs").filter_log_events(...)
+```
+
+The config has no `[default]` profile, so every call must name an account.
+
+Two botocore behaviours make this work without a TLS man-in-the-middle:
+
+- With a custom `endpoint_url`, botocore uses S3 path-style addressing (`/bucket/key`).
+- Over plain `http://`, botocore signs the full payload. It does not use aws-chunked or trailer-checksum encoding, so the proxy never has to decode signed chunk streams.
+
+## Proxy behaviour
+
+For each request:
+
+1. **Identify.** Parse the SigV4 `Authorization` credential scope, `Credential=<access key id>/<date>/<region>/<service>/aws4_request`. The access key ID is the account name. The incoming signature is not checked. Presigned URLs are not supported.
+2. **Look up the account.** An unknown name returns 403 with the list of valid names.
+3. **Deny.** Calls that hand out AWS credentials or return streams that cannot be masked are refused with 403:
+   - `sts:AssumeRole*`, `sts:AssumeRoot`, `sts:GetSessionToken`, `sts:GetFederationToken`
+   - `iam:CreateAccessKey`, `sso:GetRoleCredentials`, `cognito-identity:GetCredentialsForIdentity`
+   - `logs:StartLiveTail`, `logs:GetLogObject`
+4. **Unmask the request.** For CloudWatch Logs and Athena requests, synthetic values the agent saw in earlier masked responses are replaced with the real values. The agent can then filter or query on them.
+5. **Sign again.** Strip the incoming signature headers. Sign the request with the account's real credentials (`S3SigV4Auth` for S3, `SigV4Auth` for the rest). Send it to the real AWS endpoint, which botocore's endpoint data resolves from the signing name and region. For global services such as IAM, the signing region comes from the endpoint's credential scope.
+6. **Mask the response** (see below). Everything else streams back unchanged.
+
+Errors the proxy produces itself use the protocol's error shape:
+
+- A JSON `{"__type", "message"}` body when the request had `X-Amz-Target` or a JSON content type.
+- An S3 `<Error>` body for S3.
+- An `<ErrorResponse><Error>` body otherwise.
+
+## Masking
+
+### What is masked
+
+| Call | Format |
+| - | - |
+| S3 `GetObject` body, text only | by key extension: `.json` json, `.jsonl`/`.ndjson` jsonl, `.yaml`/`.yml` yaml, otherwise text |
+| Logs `GetLogEvents`, `FilterLogEvents`, `GetQueryResults`, `GetLogRecord` | json |
+| Athena `GetQueryResults` | json |
+
+Nothing else is masked. That includes URLs, S3 listings, object keys, and metadata or control-plane responses.
+
+### How
+
+- One long-lived `nonnymizer.Engine` serves every account, using the PII catalog plus the credential catalog and `mask_keys=True`.
+- Replacements are consistent for the life of the process. The same real value always gets the same synthetic value.
+- Top-level JSON fields whose name ends in `token` (`nextToken`, `nextForwardToken`, `NextToken`, ...) are kept unmasked. nonnymizer would otherwise rewrite opaque pagination tokens and break paging.
+- If nonnymizer cannot mask a response safely (strict mode stops, or the parse fails twice), the proxy returns 403. It never sends the unmasked body.
+- A structured format that fails to parse is retried as `text` before the proxy fails closed.
+
+### S3 object bodies
+
+- The proxy reads the first 8 KiB to sniff the content. Valid UTF-8 with no NUL byte counts as text.
+- **Binary objects stream through unmasked.**
+- **Text objects:**
+  - They are masked in full and returned with a new `Content-Length`.
+  - `x-amz-checksum-*`, `Content-MD5` and `Content-Range` headers are removed.
+  - A text object larger than `MASK_MAX_BYTES` (default 64 MiB) returns 403.
+  - A ranged or `partNumber` GET of a text object returns 403, because masking changes byte offsets. A range that covers the whole object is allowed: `aws s3 cp s3://b/k -` sends `Range: bytes=0-`. The generated config sets the CLI `multipart_threshold` to the same 64 MB, so `aws s3 cp` never sends ranged GETs for objects the proxy can mask.
+- Objects stored with a `Content-Encoding` (for example gzip) are decoded before sniffing and returned decoded.
+
+### Reverse map
+
+nonnymizer's `Engine.replacer.mapping` holds `(mode, category, real) -> synthetic`. Synthetic values are unique per real value, so the map can be inverted. Placeholder replacements such as `__CREDENTIAL__` cannot be inverted and are never reversed. Values are replaced only when they stand as whole tokens. The map lives in memory, so a restart makes synthetic values from earlier responses meaningless.
+
+## Credentials
+
+The container mounts the host's credential directory read-only at `/awscreds` (`AWSCREDS_DIR`). Each account is one directory, `/awscreds/<name>_<account id>/`, containing:
+
+- `creds.json`: credentials in `credential_process` version 1 format (`AccessKeyId`, `SecretAccessKey`, `SessionToken`, `Expiration`). A host process keeps it fresh. The proxy reads it on every request, so it needs no refresh logic of its own.
+- `config`: an AWS config file. Its `region` is the default region shown for the account.
+
+## MCP
+
+The MCP server has one tool, `list_accounts`. It returns:
+
+- `accounts`: `[{name, account_id, region}]`
+- `aws_config` and `aws_credentials`: file contents ready to write, as shown above. The endpoint is `PROXY_URL` (default `http://aws-mcp:8080`).
+
+## Configuration
+
+| Variable | Default | Meaning |
+| - | - | - |
+| `AWSCREDS_DIR` | `/awscreds` | credential directory |
+| `PROXY_URL` | `http://aws-mcp:8080` | endpoint written into generated agent config |
+| `MASK_MAX_BYTES` | `67108864` | largest text object masked |
+
+## Known limits
+
+- Masking does not hold against an adversarial agent. An Athena or Logs Insights query can transform personal data so that detection misses it, for example `reverse(email)`. This is true with or without the reverse map.
+- Compressed S3 objects stored without `Content-Encoding` (for example `.gz` log exports) count as binary and pass through unmasked.
+- Request bodies are buffered in memory. CLI multipart parts are 8 MB, but a single very large PutObject uses that much memory.
+- Services whose endpoint prefix differs from their signing name (for example `sagemaker-runtime`, `iot-data`) are not routed correctly.
+- One global lock serialises masking, and the reverse map grows without bound.
+
+## Deployment
+
+`compose.yaml` runs aws-mcp on an `internal: true` network. An agent container that joins only that network cannot reach AWS directly, so its only path to AWS is the proxy.

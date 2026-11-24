@@ -1,0 +1,264 @@
+"""aws-mcp: SigV4 re-signing proxy that masks PII with nonnymizer, plus an MCP server listing accounts. See SPEC.md."""
+import asyncio
+import codecs
+import json
+import os
+import re
+import threading
+from pathlib import Path
+from urllib.parse import parse_qs
+from xml.sax.saxutils import escape
+
+import anyio
+import httpx
+import uvicorn
+from botocore.auth import S3SigV4Auth, SigV4Auth
+from botocore.awsrequest import AWSRequest
+from botocore.credentials import Credentials
+from botocore.loaders import Loader
+from botocore.regions import EndpointResolver
+from mcp.server.mcpserver import MCPServer
+from nonnymizer import Catalog, Config, Engine
+from starlette.applications import Starlette
+from starlette.background import BackgroundTask
+from starlette.responses import Response, StreamingResponse
+from starlette.routing import Route
+
+CREDS_DIR = Path(os.environ.get("AWSCREDS_DIR", "/awscreds"))
+PROXY_URL = os.environ.get("PROXY_URL", "http://aws-mcp:8080")
+MASK_MAX_BYTES = int(os.environ.get("MASK_MAX_BYTES", 64 << 20))
+
+DENY = {
+    ("sts", a) for a in ("AssumeRole", "AssumeRoleWithSAML", "AssumeRoleWithWebIdentity", "AssumeRoot",
+                         "GetSessionToken", "GetFederationToken")
+} | {("iam", "CreateAccessKey"), ("sso", "GetRoleCredentials"), ("cognito-identity", "GetCredentialsForIdentity"),
+     ("logs", "StartLiveTail"), ("logs", "GetLogObject")}
+MASK_OPS = {("logs", "GetLogEvents"), ("logs", "FilterLogEvents"), ("logs", "GetQueryResults"),
+            ("logs", "GetLogRecord"), ("athena", "GetQueryResults")}
+UNMASK_SERVICES = {"logs", "athena"}
+# headers the client signed or that the hop owns; everything else is forwarded and re-signed
+DROP_REQ = {"host", "authorization", "x-amz-date", "x-amz-security-token", "x-amz-content-sha256", "content-length",
+            "connection", "transfer-encoding", "expect"}
+DROP_RESP = {"connection", "transfer-encoding", "keep-alive"}
+SCOPE = re.compile(r"Credential=([^/,\s]+)/\d{8}/([^/]+)/([^/]+)/aws4_request")
+FORMATS = {"json": "json", "jsonl": "jsonl", "ndjson": "jsonl", "yaml": "yaml", "yml": "yaml"}
+
+_resolver = EndpointResolver(Loader().load_data("endpoints"))
+_engine = Engine(Catalog.load(credentials=True), config=Config(mask_keys=True))
+_lock = threading.Lock()  # ponytail: global lock + unbounded in-memory map; per-account engines if throughput matters
+_http = httpx.AsyncClient(timeout=httpx.Timeout(60, read=300))
+
+
+def accounts():
+    """{name: {account_id, dir, region}} from /awscreds/<name>_<account id>/."""
+    out = {}
+    for d in sorted(CREDS_DIR.glob("*_*/")):
+        if not (d / "creds.json").exists():
+            continue
+        name, _, acct = d.name.rpartition("_")
+        cfg = d / "config"
+        m = re.search(r"^region\s*=\s*(\S+)", cfg.read_text(), re.M) if cfg.exists() else None
+        out[name] = {"account_id": acct, "dir": d, "region": m.group(1) if m else "us-east-1"}
+    return out
+
+
+def credentials(acct):
+    c = json.loads((acct["dir"] / "creds.json").read_text())
+    return Credentials(c["AccessKeyId"], c["SecretAccessKey"], c.get("SessionToken"))
+
+
+def endpoint(service, region):
+    """(host, signing region). ponytail: signing name used as endpoint prefix; map the exceptions if one is needed."""
+    ep = _resolver.construct_endpoint(service, region) or {}
+    host = ep.get("hostname") or f"{service}.{region}.amazonaws.com"
+    return host, ep.get("credentialScope", {}).get("region", region)
+
+
+def action(headers, query, body):
+    if t := headers.get("x-amz-target"):
+        return t.rsplit(".", 1)[-1]
+    if a := query.get("Action"):
+        return a[0]
+    if "x-www-form-urlencoded" in headers.get("content-type", ""):
+        return (parse_qs(body.decode("utf-8", "replace")).get("Action") or [""])[0]
+    return ""
+
+
+def get_object_key(method, service, path, query):
+    """The key when this is an S3 GetObject (path-style), else None."""
+    if service != "s3" or method != "GET":
+        return None
+    _, _, key = path.lstrip("/").partition("/")
+    if not key or query.get("x-id", ["GetObject"]) != ["GetObject"]:
+        return None
+    ok = all(k in ("versionId", "x-id", "partNumber") or k.startswith("response-") for k in query)
+    return key if ok else None
+
+
+def is_text(head):
+    if b"\0" in head:
+        return False
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
+def whole(content_range):
+    """True when a 206 Content-Range covers the whole object (`aws s3 cp s3://b/k -` sends Range: bytes=0-)."""
+    m = re.fullmatch(r"bytes 0-(\d+)/(\d+)", content_range.strip())
+    return bool(m) and int(m.group(1)) + 1 == int(m.group(2))
+
+
+def mask(text, fmt):
+    """Masked text, or None when nonnymizer cannot mask it safely (caller fails closed)."""
+    with _lock:
+        for f in dict.fromkeys((fmt, "text")):
+            try:
+                out, _ = _engine.mask_text(text, f)
+            except Exception:  # parse error in a structured format: retry as text
+                out = None
+            if out is not None:
+                return out
+    return None
+
+
+def mask_api(text):
+    """Mask a JSON API response, keeping top-level pagination tokens (nextToken, nextForwardToken, ...) intact."""
+    doc = json.loads(text)
+    keep = {k: doc.pop(k) for k in list(doc) if k.lower().endswith("token")}
+    out = mask(json.dumps(doc), "json")
+    return None if out is None else json.dumps({**json.loads(out), **keep})
+
+
+def unmask(text):
+    """Swap synthetic values from earlier masked responses back to real ones (JSON-escaped, whole tokens only)."""
+    with _lock:
+        inv = {new: real for (mode, _, real), new in _engine.replacer.mapping.items() if mode == "synthetic"}
+    if not inv:
+        return text
+    # ponytail: regex rebuilt per request, O(map size); cache by map length if it gets slow
+    alts = "|".join(map(re.escape, sorted(inv, key=len, reverse=True)))
+    rx = re.compile(rf"(?<![\w.@])({alts})(?![\w@]|\.\w)")
+    return rx.sub(lambda m: json.dumps(inv[m.group(1)])[1:-1], text)
+
+
+def error(req_headers, service, status, code, msg):
+    if "x-amz-target" in req_headers or "json" in req_headers.get("content-type", ""):
+        return Response(json.dumps({"__type": code, "message": msg}), status, media_type="application/x-amz-json-1.1")
+    body = f"<Error><Code>{code}</Code><Message>{escape(msg)}</Message></Error>"
+    if service != "s3":
+        body = f"<ErrorResponse>{body}</ErrorResponse>"
+    return Response(body, status, media_type="text/xml")
+
+
+def resp_headers(up, drop=()):
+    return {k: v for k, v in up.headers.items()
+            if k not in DROP_RESP and k not in drop and not k.startswith("x-amz-checksum-")}
+
+
+async def proxy(request):
+    h = request.headers
+    query = parse_qs(request.url.query, keep_blank_values=True)
+    m = SCOPE.search(h.get("authorization", ""))
+    if not m:
+        return error(h, "", 403, "MissingAuthenticationToken", "SigV4 Authorization header required (presigned URLs unsupported)")
+    name, region, service = m.groups()
+    acct = accounts().get(name)
+    if not acct:
+        return error(h, service, 403, "InvalidClientTokenId", f"unknown account {name!r}; use one of {sorted(accounts())}")
+    body = await request.body()
+    op = action(h, query, body)
+    if (service, op) in DENY:
+        return error(h, service, 403, "AccessDenied", f"{service}:{op} is blocked by aws-mcp")
+    if service in UNMASK_SERVICES and body:
+        body = unmask(body.decode("utf-8")).encode("utf-8")
+
+    host, sign_region = endpoint(service, region)
+    raw_path = request.scope["raw_path"].decode("latin-1")
+    qs = request.scope["query_string"].decode("latin-1")
+    url = f"https://{host}{raw_path}" + (f"?{qs}" if qs else "")
+    headers = {k: v for k, v in h.items() if k not in DROP_REQ}
+    headers.setdefault("accept-encoding", "identity")
+    aws_req = AWSRequest(method=request.method, url=url, data=body, headers=headers)
+    (S3SigV4Auth if service == "s3" else SigV4Auth)(credentials(acct), service, sign_region).add_auth(aws_req)
+    try:
+        up = await _http.send(_http.build_request(request.method, url, headers=dict(aws_req.headers.items()),
+                                                  content=body), stream=True)
+    except httpx.HTTPError as e:
+        return error(h, service, 502, "BadGateway", f"upstream {host}: {e}")
+    close = BackgroundTask(up.aclose)
+
+    if (service, op) in MASK_OPS and up.status_code == 200:
+        text = (await up.aread()).decode("utf-8")
+        await up.aclose()
+        out = await anyio.to_thread.run_sync(mask_api, text)
+        if out is None:
+            return error(h, service, 403, "AccessDenied", "response could not be masked safely")
+        return Response(out, 200, headers=resp_headers(up, {"content-length", "content-encoding", "x-amz-crc32"}))
+
+    key = get_object_key(request.method, service, request.url.path, query)
+    if key and up.status_code in (200, 206):
+        return await s3_object(h, query, key, up, close)
+
+    return StreamingResponse(up.aiter_raw(), up.status_code, headers=resp_headers(up), background=close)
+
+
+async def s3_object(h, query, key, up, close):
+    encoded = up.headers.get("content-encoding", "identity") != "identity"
+    chunks, head = up.aiter_bytes(), b""  # decoded; Content-Encoding objects come back decoded
+    async for c in chunks:
+        head += c
+        if len(head) >= 8192:
+            break
+    if not is_text(head):
+        async def rest():
+            yield head
+            async for c in chunks:
+                yield c
+        drop = {"content-encoding", "content-length"} if encoded else set()
+        return StreamingResponse(rest(), up.status_code, headers=resp_headers(up, drop), background=close)
+
+    if up.status_code == 206 and not whole(up.headers.get("content-range", "")) or "partNumber" in query:
+        await up.aclose()
+        return error(h, "s3", 403, "AccessDenied", "ranged GET of a masked text object is unsupported; fetch it whole")
+    data = bytearray(head)
+    async for c in chunks:
+        data += c
+        if len(data) > MASK_MAX_BYTES:
+            await up.aclose()
+            return error(h, "s3", 403, "AccessDenied", f"text object larger than {MASK_MAX_BYTES} bytes cannot be masked")
+    await up.aclose()
+    out = await anyio.to_thread.run_sync(mask, data.decode("utf-8", "replace"), FORMATS.get(key.rsplit(".", 1)[-1].lower(), "text"))
+    if out is None:
+        return error(h, "s3", 403, "AccessDenied", "object could not be masked safely")
+    drop = {"content-length", "content-encoding", "content-md5", "content-range"}
+    return Response(out.encode("utf-8"), 200, headers=resp_headers(up, drop))
+
+
+proxy_app = Starlette(routes=[Route("/{path:path}", proxy, methods=["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"])])
+mcp = MCPServer("aws-mcp", instructions="AWS access through a masking proxy. Call list_accounts, write the returned "
+                                        "config files, then use the aws CLI or boto3 with --profile <name>.")
+
+
+@mcp.tool()
+def list_accounts() -> dict:
+    """List the AWS accounts available through the aws-mcp proxy, with ~/.aws/config and ~/.aws/credentials contents
+    to write so the aws CLI and boto3 route through the proxy. Select an account with --profile <name>."""
+    accts = accounts()
+    config = "".join(f"[profile {n}]\nregion = {a['region']}\nendpoint_url = {PROXY_URL}\n"
+                     f"s3 =\n  multipart_threshold = {MASK_MAX_BYTES >> 20}MB\n\n" for n, a in accts.items())
+    creds = "".join(f"[{n}]\naws_access_key_id = {n}\naws_secret_access_key = unused\n\n" for n in accts)
+    return {"accounts": [{"name": n, "account_id": a["account_id"], "region": a["region"]} for n, a in accts.items()],
+            "aws_config": config, "aws_credentials": creds}
+
+
+async def main():
+    servers = [uvicorn.Server(uvicorn.Config(proxy_app, host="0.0.0.0", port=8080)),
+               uvicorn.Server(uvicorn.Config(mcp.streamable_http_app(host="0.0.0.0"), host="0.0.0.0", port=8000))]
+    await asyncio.gather(*(s.serve() for s in servers))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
