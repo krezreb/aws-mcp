@@ -21,6 +21,7 @@ from botocore.loaders import Loader
 from botocore.regions import EndpointResolver
 from mcp.server.mcpserver import MCPServer
 from nonnymizer import Catalog, Config, Engine
+from nonnymizer.catalog import DEFAULT_PATH
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
 from starlette.responses import Response, StreamingResponse
@@ -30,6 +31,7 @@ CREDS_DIR = Path(os.environ.get("AWSCREDS_DIR", "/awscreds"))
 PROFILES_FILE = Path(os.environ.get("AWS_PROFILES_FILE", "/awsprofiles/config"))
 PROXY_URL = os.environ.get("PROXY_URL", "http://aws-mcp:8080")
 MASK_MAX_BYTES = int(os.environ.get("MASK_MAX_BYTES", 64 << 20))
+CATALOG_DIR = Path(os.environ.get("CATALOG_DIR", "/catalogs"))
 
 DENY = {
     ("sts", a) for a in ("AssumeRole", "AssumeRoleWithSAML", "AssumeRoleWithWebIdentity", "AssumeRoot",
@@ -47,7 +49,15 @@ SCOPE = re.compile(r"Credential=([^/,\s]+)/\d{8}/([^/]+)/([^/]+)/aws4_request")
 FORMATS = {"json": "json", "jsonl": "jsonl", "ndjson": "jsonl", "yaml": "yaml", "yml": "yaml"}
 
 _resolver = EndpointResolver(Loader().load_data("endpoints"))
-_engine = Engine(Catalog.load(credentials=True), config=Config(mask_keys=True))
+
+
+def load_engine(catalog_dir):
+    """nonnymizer with its built-in PII and credential catalogs plus every extra catalog *.json in catalog_dir."""
+    extra = sorted(catalog_dir.glob("*.json"))
+    return Engine(Catalog.load([DEFAULT_PATH, *extra], credentials=True), config=Config(mask_keys=True))
+
+
+_engine = load_engine(CATALOG_DIR)
 _lock = threading.Lock()  # ponytail: global lock + unbounded in-memory map; per-account engines if throughput matters
 _http = httpx.AsyncClient(timeout=httpx.Timeout(60, read=300))
 

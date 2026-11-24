@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "categories": ["person_name"],
+  "patterns": [
+    {
+      "id": "person_name.json_name_field",
+      "category": "person_name",
+      "regex": "(?i)[\\\\\"']name[\\\\\"']*[ \\t]*:[ \\t]*[\\\\]*\"(?P<pii>[^\"\\\\]{2,})",
+      "examples": {
+        "match": ["\"name\":\"Sally Williamson & Associates\"", "\"name\": \"Jane Doe\""],
+        "no_match": ["\"domain\":\"sallywilliamson.com\"", "\"hostname\":\"web1\"", "username=jane"]
+      },
+      "provenance": {"source": "human", "created": "2026-11-24"}
+    }
+  ]
+}

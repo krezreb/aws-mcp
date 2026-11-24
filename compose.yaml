@@ -3,8 +3,7 @@ services:
     build: .
     restart: unless-stopped
     volumes:
-      - ${AWSCREDS_HOST_DIR:-/awscreds}:/awscreds:ro
-      - ${AWSPROFILES_HOST_DIR:-./profiles}:/awsprofiles:ro
+      -  ~/.local/awstempcreds:/awscreds:ro
     environment:
       - HTTPS_PROXY
       - NO_PROXY

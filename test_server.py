@@ -95,3 +95,14 @@ def test_resign_uses_real_key():
     r = AWSRequest(method="POST", url="https://logs.eu-west-3.amazonaws.com/", data=b"{}", headers={})
     SigV4Auth(Credentials("AKIAREAL", "secret", "tok"), "logs", "eu-west-3").add_auth(r)
     assert "Credential=AKIAREAL/" in r.headers["Authorization"] and r.headers["X-Amz-Security-Token"] == "tok"
+
+
+def test_repo_catalogs_mask_name_field_not_domain():
+    from pathlib import Path
+    e = server.load_engine(Path(__file__).parent / "catalogs")
+    msg = ('[CustomerMetrics] hubspot_company={"id":"1","properties":{"cloud_instance":"https:\\/\\/sallywilliamson.matomo.cloud",'
+           '"domain":"sallywilliamson.com","name":"Sally Williamson & Associates","website":"sallywilliamson.com"}}')
+    out, _ = e.mask_text(json.dumps({"results": [[{"field": "@message", "value": msg}]]}), "json")
+    value = json.loads(out)["results"][0][0]["value"]
+    assert "Sally Williamson" not in value and '"name":"' in value
+    assert value.count("sallywilliamson.com") == 2 and "sallywilliamson.matomo.cloud" in value

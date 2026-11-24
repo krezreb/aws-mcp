@@ -86,7 +86,8 @@ Nothing else is masked. That includes URLs, S3 listings, object keys, and metada
 
 ### How
 
-- One long-lived `nonnymizer.Engine` serves every account, using the PII catalog plus the credential catalog and `mask_keys=True`.
+- One long-lived `nonnymizer.Engine` serves every account, with `mask_keys=True`. It uses nonnymizer's built-in PII and credential catalogs, plus every `*.json` catalog in `CATALOG_DIR` (default `/catalogs`, mounted from `./catalogs`). Extra catalogs use nonnymizer's catalog format and take effect after a restart.
+- `catalogs/person-name-fields.json` masks the value of every JSON `"name"` field as a person name, because nonnymizer's built-in patterns cannot find bare names. Other fields, such as `domain`, are left alone.
 - Replacements are consistent for the life of the process. The same real value always gets the same synthetic value.
 - Top-level JSON fields whose name ends in `token` (`nextToken`, `nextForwardToken`, `NextToken`, ...) are kept unmasked. nonnymizer would otherwise rewrite opaque pagination tokens and break paging.
 - If nonnymizer cannot mask a response safely (strict mode stops, or the parse fails twice), the proxy returns 403. It never sends the unmasked body.
@@ -143,6 +144,7 @@ The MCP server has one tool, `list_accounts`. It returns:
 | - | - | - |
 | `AWSCREDS_DIR` | `/awscreds` | credential directory |
 | `AWS_PROFILES_FILE` | `/awsprofiles/config` | AWS config file with account profiles |
+| `CATALOG_DIR` | `/catalogs` | extra nonnymizer catalogs (`*.json`) |
 | `PROXY_URL` | `http://aws-mcp:8080` | endpoint written into generated agent config |
 | `MASK_MAX_BYTES` | `67108864` | largest text object masked |
 

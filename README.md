@@ -21,6 +21,8 @@ Accounts come from two read-only mounts. Use either one, or both:
 - `${AWSCREDS_HOST_DIR:-/awscreds}` mounts at `/awscreds`. It holds one `<name>_<account id>/creds.json` per account: STS credentials that a host process refreshes.
 - `${AWSPROFILES_HOST_DIR:-./profiles}` mounts at `/awsprofiles`. Its `config` file is a standard AWS config file with one profile per account, for example an EC2 instance profile assuming a role in each account. Start from `profiles/config.example`. On EC2, set the instance's IMDSv2 hop limit to 2 so the container can reach instance metadata.
 
+Extra masking patterns go in `catalogs/*.json` (nonnymizer catalog format; mounted at `/catalogs`, override with `CATALOGS_HOST_DIR`). Restart after changing them. `catalogs/person-name-fields.json` masks JSON `"name"` values.
+
 Attach the agent container to the `aws-mcp-agents` network only. That network has no route to the internet, so AWS is reachable only through the proxy.
 
 ## Agent setup
