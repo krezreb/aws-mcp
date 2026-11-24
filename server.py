@@ -10,10 +10,12 @@ from urllib.parse import parse_qs
 from xml.sax.saxutils import escape
 
 import anyio
+import botocore.session
 import httpx
 import uvicorn
 from botocore.auth import S3SigV4Auth, SigV4Auth
 from botocore.awsrequest import AWSRequest
+from botocore.configloader import load_config
 from botocore.credentials import Credentials
 from botocore.loaders import Loader
 from botocore.regions import EndpointResolver
@@ -25,6 +27,7 @@ from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
 CREDS_DIR = Path(os.environ.get("AWSCREDS_DIR", "/awscreds"))
+PROFILES_FILE = Path(os.environ.get("AWS_PROFILES_FILE", "/awsprofiles/config"))
 PROXY_URL = os.environ.get("PROXY_URL", "http://aws-mcp:8080")
 MASK_MAX_BYTES = int(os.environ.get("MASK_MAX_BYTES", 64 << 20))
 
@@ -50,7 +53,8 @@ _http = httpx.AsyncClient(timeout=httpx.Timeout(60, read=300))
 
 
 def accounts():
-    """{name: {account_id, dir, region}} from /awscreds/<name>_<account id>/."""
+    """{name: {account_id, region, dir | profile}}: /awscreds/<name>_<account id>/ dirs, then AWS config profiles
+    (instance profile, SSO, credential_process, ...) that name an account. A creds dir wins on a name clash."""
     out = {}
     for d in sorted(CREDS_DIR.glob("*_*/")):
         if not (d / "creds.json").exists():
@@ -59,12 +63,32 @@ def accounts():
         cfg = d / "config"
         m = re.search(r"^region\s*=\s*(\S+)", cfg.read_text(), re.M) if cfg.exists() else None
         out[name] = {"account_id": acct, "dir": d, "region": m.group(1) if m else "us-east-1"}
+    profiles = load_config(str(PROFILES_FILE))["profiles"] if PROFILES_FILE.is_file() else {}
+    for name, p in profiles.items():
+        acct = p.get("aws_account_id") or p.get("sso_account_id") or (p.get("role_arn") or "::::").split(":")[4]
+        if acct:
+            out.setdefault(name, {"account_id": acct, "profile": name, "region": p.get("region", "us-east-1")})
     return out
 
 
+_sessions = {}  # ponytail: one botocore session per profile, never evicted; restart to pick up an edited profile
+
+
 def credentials(acct):
-    c = json.loads((acct["dir"] / "creds.json").read_text())
-    return Credentials(c["AccessKeyId"], c["SecretAccessKey"], c.get("SessionToken"))
+    """Frozen credentials. Blocking (file read, or botocore AssumeRole/IMDS refresh): call off the event loop."""
+    if "dir" in acct:
+        c = json.loads((acct["dir"] / "creds.json").read_text())
+        return Credentials(c["AccessKeyId"], c["SecretAccessKey"], c.get("SessionToken"))
+    s = _sessions.get(acct["profile"])
+    if s is None:
+        s = botocore.session.Session(profile=acct["profile"])
+        s.set_config_variable("config_file", str(PROFILES_FILE))
+        s.set_config_variable("credentials_file", os.devnull)
+        _sessions[acct["profile"]] = s
+    creds = s.get_credentials()
+    if creds is None:
+        raise RuntimeError(f"profile {acct['profile']!r} resolved no credentials")
+    return creds.get_frozen_credentials()
 
 
 def endpoint(service, region):
@@ -182,7 +206,11 @@ async def proxy(request):
     headers = {k: v for k, v in h.items() if k not in DROP_REQ}
     headers.setdefault("accept-encoding", "identity")
     aws_req = AWSRequest(method=request.method, url=url, data=body, headers=headers)
-    (S3SigV4Auth if service == "s3" else SigV4Auth)(credentials(acct), service, sign_region).add_auth(aws_req)
+    try:
+        creds = await anyio.to_thread.run_sync(credentials, acct)
+    except Exception as e:
+        return error(h, service, 403, "InvalidClientTokenId", f"no credentials for account {name!r}: {e}")
+    (S3SigV4Auth if service == "s3" else SigV4Auth)(creds, service, sign_region).add_auth(aws_req)
     try:
         up = await _http.send(_http.build_request(request.method, url, headers=dict(aws_req.headers.items()),
                                                   content=body), stream=True)

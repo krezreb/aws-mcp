@@ -109,10 +109,26 @@ nonnymizer's `Engine.replacer.mapping` holds `(mode, category, real) -> syntheti
 
 ## Credentials
 
+Accounts come from two sources. Both are read again on every `list_accounts` call and every request, so adding an account needs no restart. When both sources define the same name, the `/awscreds` directory wins.
+
+### STS credential directories
+
 The container mounts the host's credential directory read-only at `/awscreds` (`AWSCREDS_DIR`). Each account is one directory, `/awscreds/<name>_<account id>/`, containing:
 
 - `creds.json`: credentials in `credential_process` version 1 format (`AccessKeyId`, `SecretAccessKey`, `SessionToken`, `Expiration`). A host process keeps it fresh. The proxy reads it on every request, so it needs no refresh logic of its own.
 - `config`: an AWS config file. Its `region` is the default region shown for the account.
+
+### AWS config profiles (instance profile)
+
+The container mounts a directory read-only at `/awsprofiles`. Its `config` file (`AWS_PROFILES_FILE`, default `/awsprofiles/config`) is a standard AWS config file.
+
+- Every profile that names an account becomes an account. A profile names an account through `aws_account_id`, `sso_account_id`, or the account ID in `role_arn`.
+- botocore resolves each profile's credentials and refreshes them, so any profile type it supports works: `role_arn` with `credential_source = Ec2InstanceMetadata` (an instance profile), SSO, `credential_process`, or static keys.
+- A profile with no credential settings falls back to the instance or ECS task role. Environment-variable credentials are never used for a named profile.
+- The shared credentials file is not read.
+- Credentials are resolved off the event loop. Each profile keeps one botocore session, so a profile edited in place needs a restart.
+- On EC2, the container reaches instance metadata only when the instance's IMDSv2 hop limit is 2 or more.
+- See `profiles/config.example`.
 
 ## MCP
 
@@ -126,6 +142,7 @@ The MCP server has one tool, `list_accounts`. It returns:
 | Variable | Default | Meaning |
 | - | - | - |
 | `AWSCREDS_DIR` | `/awscreds` | credential directory |
+| `AWS_PROFILES_FILE` | `/awsprofiles/config` | AWS config file with account profiles |
 | `PROXY_URL` | `http://aws-mcp:8080` | endpoint written into generated agent config |
 | `MASK_MAX_BYTES` | `67108864` | largest text object masked |
 

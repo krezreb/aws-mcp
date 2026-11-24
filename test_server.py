@@ -76,6 +76,19 @@ def test_list_accounts(tmp_path, monkeypatch):
     assert "Never present them as real data" in server.mcp.instructions
 
 
+def test_profile_accounts(tmp_path, monkeypatch):
+    cfg = tmp_path / "config"
+    cfg.write_text("[profile prod]\nrole_arn = arn:aws:iam::111122223333:role/mcp\ncredential_source = Ec2InstanceMetadata\n"
+                   "region = eu-west-1\n\n[profile static]\naws_account_id = 444455556666\n"
+                   "aws_access_key_id = AKIASTATIC\naws_secret_access_key = s\n\n[profile base]\nregion = eu-west-1\n")
+    monkeypatch.setattr(server, "CREDS_DIR", tmp_path / "none")
+    monkeypatch.setattr(server, "PROFILES_FILE", cfg)
+    a = server.accounts()
+    assert a == {"prod": {"account_id": "111122223333", "profile": "prod", "region": "eu-west-1"},
+                 "static": {"account_id": "444455556666", "profile": "static", "region": "us-east-1"}}
+    assert server.credentials(a["static"]).access_key == "AKIASTATIC"
+
+
 def test_resign_uses_real_key():
     from botocore.auth import SigV4Auth
     from botocore.awsrequest import AWSRequest

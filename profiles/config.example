@@ -1,0 +1,17 @@
+# Copy to profiles/config, or point AWSPROFILES_HOST_DIR at a directory that holds a `config` file.
+# Each profile that names an account (role_arn, aws_account_id or sso_account_id) becomes an account. Agents pass
+# the profile name as --profile. botocore resolves the credentials and refreshes them.
+#
+# On EC2 the container reaches instance metadata only with IMDSv2 hop limit 2:
+#   aws ec2 modify-instance-metadata-options --instance-id i-... --http-put-response-hop-limit 2
+
+# Assume a role in another account from the instance profile.
+[profile innocraftprod]
+role_arn = arn:aws:iam::725733176503:role/aws-mcp
+credential_source = Ec2InstanceMetadata
+region = eu-central-1
+
+# The instance role's own account: with no credentials in the profile, botocore falls back to instance metadata.
+[profile innocraftshared]
+aws_account_id = 785332935496
+region = eu-central-1

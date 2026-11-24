@@ -16,7 +16,10 @@ make up NETWORK=agent_net,other  # also join existing Docker networks (comma sep
 make down
 ```
 
-The container mounts `${AWSCREDS_HOST_DIR:-/awscreds}` read-only. That directory holds one `<name>_<account id>/creds.json` per account.
+Accounts come from two read-only mounts. Use either one, or both:
+
+- `${AWSCREDS_HOST_DIR:-/awscreds}` mounts at `/awscreds`. It holds one `<name>_<account id>/creds.json` per account: STS credentials that a host process refreshes.
+- `${AWSPROFILES_HOST_DIR:-./profiles}` mounts at `/awsprofiles`. Its `config` file is a standard AWS config file with one profile per account, for example an EC2 instance profile assuming a role in each account. Start from `profiles/config.example`. On EC2, set the instance's IMDSv2 hop limit to 2 so the container can reach instance metadata.
 
 Attach the agent container to the `aws-mcp-agents` network only. That network has no route to the internet, so AWS is reachable only through the proxy.
 
