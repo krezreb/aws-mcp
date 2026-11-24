@@ -73,6 +73,7 @@ def test_list_accounts(tmp_path, monkeypatch):
     r = server.list_accounts()
     assert r["accounts"] == [{"name": "acme", "account_id": "123456789012", "region": "eu-west-3"}]
     assert "[profile acme]" in r["aws_config"] and "aws_access_key_id = acme" in r["aws_credentials"]
+    assert "Never present them as real data" in server.mcp.instructions
 
 
 def test_resign_uses_real_key():

@@ -238,14 +238,26 @@ async def s3_object(h, query, key, up, close):
 
 
 proxy_app = Starlette(routes=[Route("/{path:path}", proxy, methods=["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"])])
-mcp = MCPServer("aws-mcp", instructions="AWS access through a masking proxy. Call list_accounts, write the returned "
-                                        "config files, then use the aws CLI or boto3 with --profile <name>.")
+GUIDE = f"""AWS access through a masking proxy.
+Setup: call list_accounts, write aws_config to ~/.aws/config and aws_credentials to ~/.aws/credentials, then use the
+aws CLI or boto3 with --profile <name> / boto3.Session(profile_name=<name>). There is no default profile.
+Rules:
+- PII in S3 text object bodies, CloudWatch Logs events and Athena query results is replaced with synthetic values
+  (user1@example.com, 10.0.0.1, fake names). Never present them as real data.
+- Synthetic values can be reused in later Logs and Athena requests (filter patterns, queries); the proxy swaps them
+  back to the real values. They match nothing in S3 keys or other services.
+- Fetch text objects whole: aws s3 cp or get_object. Ranged or multipart GETs of text objects get 403 (boto3
+  download_file splits objects over 8 MB). Text objects over {MASK_MAX_BYTES >> 20} MB cannot be read.
+- Binary objects (gz, parquet, pdf, images) are returned unmasked. Other API responses (listings, metadata) are not masked.
+- Calls that return credentials (sts AssumeRole/GetSessionToken/GetFederationToken, iam CreateAccessKey, ...),
+  logs StartLiveTail and GetLogObject are blocked. Presigned URLs do not work.
+- A proxy restart invalidates synthetic values from earlier responses; re-read the data."""
+
+mcp = MCPServer("aws-mcp", instructions=GUIDE)
 
 
-@mcp.tool()
+@mcp.tool(description="List AWS accounts available through the aws-mcp proxy and the AWS config files to write.\n\n" + GUIDE)
 def list_accounts() -> dict:
-    """List the AWS accounts available through the aws-mcp proxy, with ~/.aws/config and ~/.aws/credentials contents
-    to write so the aws CLI and boto3 route through the proxy. Select an account with --profile <name>."""
     accts = accounts()
     config = "".join(f"[profile {n}]\nregion = {a['region']}\nendpoint_url = {PROXY_URL}\n"
                      f"s3 =\n  multipart_threshold = {MASK_MAX_BYTES >> 20}MB\n\n" for n, a in accts.items())
