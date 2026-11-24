@@ -11,7 +11,9 @@ See [SPEC.md](SPEC.md) for the design, masking rules and known limits.
 
 ```bash
 git submodule update --init
-docker compose up -d --build
+make up                          # docker compose up -d --build
+make up NETWORK=agent_net,other  # also join existing Docker networks (comma separated)
+make down
 ```
 
 The container mounts `${AWSCREDS_HOST_DIR:-/awscreds}` read-only. That directory holds one `<name>_<account id>/creds.json` per account.
