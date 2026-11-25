@@ -35,9 +35,10 @@ MASK_MAX_BYTES = int(os.environ.get("MASK_MAX_BYTES", 64 << 20))
 CATALOG_DIR = Path(os.environ.get("CATALOG_DIR", "/catalogs"))
 NER_MODEL = os.environ.get("NER_MODEL", "en_core_web_md")  # spaCy model for person names; empty disables NER
 NER_CASE = os.environ.get("NER_CASE", "lower")  # nonnymizer bench: lower for en_core_web_md, title for en_core_web_trf
-MASK_MODE = os.environ.get("MASK_MODE", "synthetic")  # synthetic (realistic fakes) or placeholder (__EMAIL_ADDRESS__)
-if MASK_MODE not in ("synthetic", "placeholder"):
-    raise SystemExit(f"MASK_MODE must be synthetic or placeholder, not {MASK_MODE!r}")
+# synthetic (realistic fakes), placeholder (__EMAIL_ADDRESS__) or numbered (__EMAIL_ADDRESS_1__, one number per value)
+MASK_MODE = os.environ.get("MASK_MODE", "synthetic")
+if MASK_MODE not in ("synthetic", "placeholder", "numbered"):
+    raise SystemExit(f"MASK_MODE must be synthetic, placeholder or numbered, not {MASK_MODE!r}")
 
 DENY = {
     ("sts", a) for a in ("AssumeRole", "AssumeRoleWithSAML", "AssumeRoleWithWebIdentity", "AssumeRoot",
@@ -62,7 +63,17 @@ def load_engine(catalog_dir, ner_model=NER_MODEL, ner_case=NER_CASE, mode=MASK_M
     person-name NER unless ner_model is empty. A missing spaCy or model fails startup rather than masking less."""
     extra = sorted(catalog_dir.glob("*.json"))
     ner = SpacyNER(ner_model, case=ner_case) if ner_model else None
-    return Engine(Catalog.load([DEFAULT_PATH, *extra], credentials=True), config=Config(mask_keys=True, replace=mode), ner=ner)
+    catalog = Catalog.load([DEFAULT_PATH, *extra], credentials=True)
+    if mode == "numbered":
+        # __X__ -> __X_{n}__ for every category. Credentials stay a fixed __CREDENTIAL__: numbering them would let the
+        # reverse map put a real secret into a request the agent writes (e.g. an Athena query that echoes it back).
+        tpls = catalog.templates["placeholder"]
+        for cat in catalog.categories:
+            tpl = tpls.get(cat) or f"__{cat.upper()}__"
+            if cat != "credential" and "{n}" not in tpl:
+                tpls[cat] = tpl[:-2] + "_{n}__" if tpl.endswith("__") else tpl + "_{n}"
+    replace = "synthetic" if mode == "synthetic" else "placeholder"
+    return Engine(catalog, config=Config(mask_keys=True, replace=replace), ner=ner)
 
 
 _engine = load_engine(CATALOG_DIR)
@@ -293,6 +304,10 @@ MASKED = {
     "placeholder": """replaced with placeholders
   such as __EMAIL_ADDRESS__, __IP4_ADDRESS__ or __FULL_NAME__. The same placeholder stands for different real values,
   so do not count, compare or reuse them in later requests.""",
+    "numbered": """replaced with numbered
+  placeholders such as __EMAIL_ADDRESS_1__ or __FULL_NAME_2__. The same number always means the same real value.
+- Numbered placeholders can be reused in later Logs and Athena requests (filter patterns, queries); the proxy swaps
+  them back to the real values. They match nothing in S3 keys or other services. __CREDENTIAL__ is never numbered.""",
 }[MASK_MODE]
 GUIDE = f"""AWS access through a masking proxy.
 Setup: call list_accounts, write aws_config to ~/.aws/config and aws_credentials to ~/.aws/credentials, then use the

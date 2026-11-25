@@ -120,3 +120,12 @@ def test_placeholder_mode():
     e = server.load_engine(Path("/nonexistent"), ner_model="", mode="placeholder")
     out, _ = e.mask_text('{"m": "login dave.ph@corp.example.org from 81.2.3.4"}', "json")
     assert json.loads(out)["m"] == "login __EMAIL_ADDRESS__ from __IP4_ADDRESS__"
+
+
+def test_numbered_mode_round_trip(monkeypatch):
+    from pathlib import Path
+    monkeypatch.setattr(server, "_engine", server.load_engine(Path("/nonexistent"), ner_model="", mode="numbered"))
+    out = json.loads(server.mask('{"m": "a.num@corp.example.org b.num@corp.example.org a.num@corp.example.org '
+                                 'password=Correct-Horse-1"}', "json"))["m"]
+    assert out == "__EMAIL_ADDRESS_1__ __EMAIL_ADDRESS_2__ __EMAIL_ADDRESS_1__ password=__CREDENTIAL__"
+    assert json.loads(server.unmask('{"f": "__EMAIL_ADDRESS_2__ __CREDENTIAL__"}'))["f"] == "b.num@corp.example.org __CREDENTIAL__"
