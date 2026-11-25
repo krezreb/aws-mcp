@@ -1,4 +1,4 @@
 [submodule "vendor/nonnymizer"]
 	path = vendor/nonnymizer
 	url = git@github.com:krezreb/nonnymizer.git
-	branch = main
+	branch = names-ner

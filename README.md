@@ -49,7 +49,8 @@ Synthetic values from masked responses can be used in later Logs and Athena requ
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt ./vendor/nonnymizer pytest
+.venv/bin/pip install -r requirements.txt './vendor/nonnymizer[ner]' pytest \
+  https://github.com/explosion/spacy-models/releases/download/en_core_web_md-3.8.0/en_core_web_md-3.8.0-py3-none-any.whl
 .venv/bin/python -m pytest -q
 AWSCREDS_DIR=/awscreds PROXY_URL=http://127.0.0.1:8080 .venv/bin/python server.py
 ```

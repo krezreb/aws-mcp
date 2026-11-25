@@ -106,3 +106,10 @@ def test_repo_catalogs_mask_name_field_not_domain():
     value = json.loads(out)["results"][0][0]["value"]
     assert "Sally Williamson" not in value and '"name":"' in value
     assert value.count("sallywilliamson.com") == 2 and "sallywilliamson.matomo.cloud" in value
+
+
+def test_ner_masks_free_text_names():
+    msg = "Contact: Sally Williamson called about the Goals plugin"
+    out = json.loads(server.mask_api(json.dumps({"results": [[{"field": "@message", "value": msg}]]})))
+    value = out["results"][0][0]["value"]
+    assert "Williamson" not in value and "Goals plugin" in value

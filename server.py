@@ -22,6 +22,7 @@ from botocore.regions import EndpointResolver
 from mcp.server.mcpserver import MCPServer
 from nonnymizer import Catalog, Config, Engine
 from nonnymizer.catalog import DEFAULT_PATH
+from nonnymizer.ner import SpacyNER
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
 from starlette.responses import Response, StreamingResponse
@@ -32,6 +33,8 @@ PROFILES_FILE = Path(os.environ.get("AWS_PROFILES_FILE", "/awsprofiles/config"))
 PROXY_URL = os.environ.get("PROXY_URL", "http://aws-mcp:8080")
 MASK_MAX_BYTES = int(os.environ.get("MASK_MAX_BYTES", 64 << 20))
 CATALOG_DIR = Path(os.environ.get("CATALOG_DIR", "/catalogs"))
+NER_MODEL = os.environ.get("NER_MODEL", "en_core_web_md")  # spaCy model for person names; empty disables NER
+NER_CASE = os.environ.get("NER_CASE", "lower")  # nonnymizer bench: lower for en_core_web_md, title for en_core_web_trf
 
 DENY = {
     ("sts", a) for a in ("AssumeRole", "AssumeRoleWithSAML", "AssumeRoleWithWebIdentity", "AssumeRoot",
@@ -51,10 +54,12 @@ FORMATS = {"json": "json", "jsonl": "jsonl", "ndjson": "jsonl", "yaml": "yaml", 
 _resolver = EndpointResolver(Loader().load_data("endpoints"))
 
 
-def load_engine(catalog_dir):
-    """nonnymizer with its built-in PII and credential catalogs plus every extra catalog *.json in catalog_dir."""
+def load_engine(catalog_dir, ner_model=NER_MODEL, ner_case=NER_CASE):
+    """nonnymizer with its built-in PII and credential catalogs, every extra catalog *.json in catalog_dir, and spaCy
+    person-name NER unless ner_model is empty. A missing spaCy or model fails startup rather than masking less."""
     extra = sorted(catalog_dir.glob("*.json"))
-    return Engine(Catalog.load([DEFAULT_PATH, *extra], credentials=True), config=Config(mask_keys=True))
+    ner = SpacyNER(ner_model, case=ner_case) if ner_model else None
+    return Engine(Catalog.load([DEFAULT_PATH, *extra], credentials=True), config=Config(mask_keys=True), ner=ner)
 
 
 _engine = load_engine(CATALOG_DIR)

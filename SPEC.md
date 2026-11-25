@@ -87,6 +87,7 @@ Nothing else is masked. That includes URLs, S3 listings, object keys, and metada
 ### How
 
 - One long-lived `nonnymizer.Engine` serves every account, with `mask_keys=True`. It uses nonnymizer's built-in PII and credential catalogs, plus every `*.json` catalog in `CATALOG_DIR` (default `/catalogs`, mounted from `./catalogs`). Extra catalogs use nonnymizer's catalog format and take effect after a restart.
+- Person names in any text are found by nonnymizer's spaCy NER (`NER_MODEL`, default `en_core_web_md`, with `NER_CASE=lower`). This needs the `names-ner` branch of nonnymizer, which the submodule tracks. Setting `NER_MODEL=` (empty) disables NER. If spaCy or the model is missing, startup fails instead of masking less. For `en_core_web_trf`, set `NER_CASE=title` and install a CPU build of torch.
 - `catalogs/person-name-fields.json` masks the value of every JSON `"name"` field as a person name, because nonnymizer's built-in patterns cannot find bare names. Other fields, such as `domain`, are left alone.
 - Replacements are consistent for the life of the process. The same real value always gets the same synthetic value.
 - Top-level JSON fields whose name ends in `token` (`nextToken`, `nextForwardToken`, `NextToken`, ...) are kept unmasked. nonnymizer would otherwise rewrite opaque pagination tokens and break paging.
@@ -145,6 +146,8 @@ The MCP server has one tool, `list_accounts`. It returns:
 | `AWSCREDS_DIR` | `/awscreds` | credential directory |
 | `AWS_PROFILES_FILE` | `/awsprofiles/config` | AWS config file with account profiles |
 | `CATALOG_DIR` | `/catalogs` | extra nonnymizer catalogs (`*.json`) |
+| `NER_MODEL` | `en_core_web_md` | spaCy model for person names; empty disables NER |
+| `NER_CASE` | `lower` | case the NER model sees: `none`, `lower` or `title` |
 | `PROXY_URL` | `http://aws-mcp:8080` | endpoint written into generated agent config |
 | `MASK_MAX_BYTES` | `67108864` | largest text object masked |
 
