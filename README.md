@@ -14,6 +14,7 @@ git submodule update --init
 make up                          # docker compose up -d --build
 make up NETWORK=agent_net,other  # also join existing Docker networks (comma separated)
 make down
+make logs                        # follow logs
 make up NER_MODEL=en_core_web_trf NER_CASE=title NER_TORCH=cpu  # more accurate names, slower, bigger image
 make up NER_MODEL=                                              # no NER
 make up MASK_MODE=synthetic                                     # realistic fake values (user1@example.com) instead of __EMAIL_ADDRESS_1__
