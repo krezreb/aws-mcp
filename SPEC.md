@@ -12,7 +12,7 @@ aws-mcp is one Docker container. It runs two listeners:
 
 | Port | Role |
 | - | - |
-| 8080 | SigV4 re-signing proxy for AWS API calls |
+| 8080 | SigV4 re-signing proxy for AWS API calls; an unsigned `GET /` returns `setup.sh`, which writes the same profiles as `list_accounts` |
 | 8000 | MCP server (streamable HTTP at `/mcp`) with a `list_accounts` tool |
 
 Neither listener has authentication. Only containers on the same private Docker network can reach them.

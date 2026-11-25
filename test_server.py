@@ -147,3 +147,32 @@ def test_fast_ner_skips_and_splits():
     assert out[:3] == [[], [], [(3, 8)]]
     assert [long[s:e] for s, e in out[3]] == ["Sally"]
     assert "12345" not in calls and '{"m": "Sally"}' not in calls and all(len(c) <= 20 for c in calls)
+
+
+def test_setup_script(tmp_path, monkeypatch):
+    import subprocess
+    for d in ("acme_123456789012", "beta_210987654321"):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "creds.json").write_text("{}")
+    monkeypatch.setattr(server, "CREDS_DIR", tmp_path)
+    home = tmp_path / "home"
+    (home / ".aws").mkdir(parents=True)
+    config, creds = home / ".aws" / "config", home / ".aws" / "credentials"
+    config.write_text("[profile mine]\nregion = eu-west-1")  # no trailing newline
+
+    def run(*args):  # new session: no /dev/tty, so the script runs non-interactively
+        return subprocess.run(["sh", "-s", "--", *args], input=server.setup_script(), text=True, capture_output=True,
+                              env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, start_new_session=True)
+
+    assert run().returncode == 0
+    r = server.list_accounts()
+    assert config.read_text() == "[profile mine]\nregion = eu-west-1\n" + r["aws_config"]
+    assert creds.read_text() == r["aws_credentials"]
+    assert run("2", "acme").returncode == 0  # reinstall by number and by name: replaced, not duplicated
+    assert config.read_text().count("[profile acme]") == 1 and "[profile mine]" in config.read_text()
+    assert creds.read_text().count("[beta]") == 1
+    bad = run("nope")
+    assert bad.returncode == 1 and "unknown account: nope" in bad.stderr
+    (tmp_path / "it's_1").mkdir()
+    (tmp_path / "it's_1" / "creds.json").write_text("{}")
+    assert "it's" not in server.setup_script()

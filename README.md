@@ -49,6 +49,15 @@ aws --profile innocraftnonprod logs filter-log-events --log-group-name /app/x --
 boto3.Session(profile_name="innocraftnonprod").client("athena").get_query_results(QueryExecutionId=qid)
 ```
 
+Humans in an agent container can write the same profiles without MCP. The proxy serves a setup script on `GET /`:
+
+```bash
+curl -s --noproxy aws-mcp http://aws-mcp:8080 | sh                          # asks which accounts on a terminal, else installs all
+curl -s --noproxy aws-mcp http://aws-mcp:8080 | sh -s -- innocraftnonprod   # only these accounts
+```
+
+The script replaces profiles with the same name and keeps the others. `make up` prints both setup commands.
+
 Masked values from responses (numbered placeholders, or synthetic values with `MASK_MODE=synthetic`) can be used in later Logs and Athena requests. The proxy swaps them back to the real values before sending the request to AWS.
 
 ## What is masked

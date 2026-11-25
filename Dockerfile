@@ -12,6 +12,6 @@ RUN if [ -n "$NER_TORCH" ]; then pip install --no-cache-dir torch --index-url "h
       "https://github.com/explosion/spacy-models/releases/download/$NER_MODEL-$NER_MODEL_VERSION/$NER_MODEL-$NER_MODEL_VERSION-py3-none-any.whl"; fi
 ENV NER_MODEL=${NER_MODEL}
 COPY catalogs /catalogs
-COPY server.py .
+COPY server.py setup.sh ./
 EXPOSE 8000 8080
 CMD ["python", "server.py"]

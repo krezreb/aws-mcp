@@ -4,6 +4,7 @@ import codecs
 import json
 import os
 import re
+import shlex
 import threading
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -54,6 +55,9 @@ DROP_REQ = {"host", "authorization", "x-amz-date", "x-amz-security-token", "x-am
 DROP_RESP = {"connection", "transfer-encoding", "keep-alive"}
 SCOPE = re.compile(r"Credential=([^/,\s]+)/\d{8}/([^/]+)/([^/]+)/aws4_request")
 FORMATS = {"json": "json", "jsonl": "jsonl", "ndjson": "jsonl", "yaml": "yaml", "yml": "yaml"}
+
+SETUP_SH = (Path(__file__).parent / "setup.sh").read_text()
+SAFE = re.compile(r"[\w.-]+")  # account names, regions and ids that are safe to put into the setup script
 
 _resolver = EndpointResolver(Loader().load_data("endpoints"))
 
@@ -246,11 +250,21 @@ def resp_headers(up, drop=()):
             if k not in DROP_RESP and k not in drop and not k.startswith("x-amz-checksum-")}
 
 
+def setup_script():
+    """setup.sh with the current accounts, for humans: curl -s http://aws-mcp:8080 | sh"""
+    lines = "\n".join(f"{n} {a['region']} {a['account_id']}" for n, a in accounts().items()
+                      if all(SAFE.fullmatch(v) for v in (n, a["region"], a["account_id"])))
+    return (f"ACCOUNTS={shlex.quote(lines)}\nPROXY_URL={shlex.quote(PROXY_URL)}\n"
+            f"MULTIPART_THRESHOLD={MASK_MAX_BYTES >> 20}MB\n{SETUP_SH}")
+
+
 async def proxy(request):
     h = request.headers
     query = parse_qs(request.url.query, keep_blank_values=True)
     m = SCOPE.search(h.get("authorization", ""))
     if not m:
+        if request.method == "GET" and request.url.path == "/":  # curl -s http://aws-mcp:8080 | sh
+            return Response(setup_script(), media_type="text/x-shellscript")
         return error(h, "", 403, "MissingAuthenticationToken", "SigV4 Authorization header required (presigned URLs unsupported)")
     name, region, service = m.groups()
     acct = accounts().get(name)
