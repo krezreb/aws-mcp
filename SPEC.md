@@ -87,6 +87,11 @@ Nothing else is masked. That includes URLs, S3 listings, object keys, and metada
 ### How
 
 - One long-lived `nonnymizer.Engine` serves every account, with `mask_keys=True`. It uses nonnymizer's built-in PII and credential catalogs, plus every `*.json` catalog in `CATALOG_DIR` (default `/catalogs`, mounted from `./catalogs`). Extra catalogs use nonnymizer's catalog format and take effect after a restart.
+- `MASK_MODE` picks the replacement style:
+  - `synthetic` (the default) uses realistic fake values. Each real value gets its own fake value, so the agent can count, compare and reuse them.
+  - `placeholder` uses fixed markers such as `__EMAIL_ADDRESS__`. Every email becomes the same marker, so the reverse map does nothing.
+  - For numbered placeholders, add an extra catalog with `{"schema": 1, "categories": [], "patterns": [], "replace": {"placeholder": {"email": "__EMAIL_{n}__"}}}`. Numbered placeholders are unique per value, so the reverse map swaps them back like synthetic values.
+  - Credentials always become `__CREDENTIAL__`.
 - Person names in any text are found by nonnymizer's spaCy NER (`NER_MODEL`, default `en_core_web_md`, with `NER_CASE=lower`). This needs the `names-ner` branch of nonnymizer, which the submodule tracks. Setting `NER_MODEL=` (empty) disables NER. If spaCy or the model is missing, startup fails instead of masking less. For `en_core_web_trf`, set `NER_CASE=title` and install a CPU build of torch.
 - `catalogs/person-name-fields.json` masks the value of every JSON `"name"` field as a person name, because nonnymizer's built-in patterns cannot find bare names. Other fields, such as `domain`, are left alone.
 - Replacements are consistent for the life of the process. The same real value always gets the same synthetic value.
@@ -107,7 +112,7 @@ Nothing else is masked. That includes URLs, S3 listings, object keys, and metada
 
 ### Reverse map
 
-nonnymizer's `Engine.replacer.mapping` holds `(mode, category, real) -> synthetic`. Synthetic values are unique per real value, so the map can be inverted. Placeholder replacements such as `__CREDENTIAL__` cannot be inverted and are never reversed. Values are replaced only when they stand as whole tokens. The map lives in memory, so a restart makes synthetic values from earlier responses meaningless.
+nonnymizer's `Engine.replacer.mapping` holds `(mode, category, real) -> replacement`. It stores only replacements that are unique per real value: synthetic values and numbered placeholders. So the map can be inverted. Fixed placeholders such as `__EMAIL_ADDRESS__` or `__CREDENTIAL__` are not stored and are never reversed. Values are replaced only when they stand as whole tokens. The map lives in memory, so a restart makes synthetic values from earlier responses meaningless.
 
 ## Credentials
 
@@ -146,6 +151,7 @@ The MCP server has one tool, `list_accounts`. It returns:
 | `AWSCREDS_DIR` | `/awscreds` | credential directory |
 | `AWS_PROFILES_FILE` | `/awsprofiles/config` | AWS config file with account profiles |
 | `CATALOG_DIR` | `/catalogs` | extra nonnymizer catalogs (`*.json`) |
+| `MASK_MODE` | `synthetic` | `synthetic` or `placeholder` replacements |
 | `NER_MODEL` | `en_core_web_md` | spaCy model for person names; empty disables NER |
 | `NER_CASE` | `lower` | case the NER model sees: `none`, `lower` or `title` |
 | `PROXY_URL` | `http://aws-mcp:8080` | endpoint written into generated agent config |

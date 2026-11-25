@@ -35,6 +35,9 @@ MASK_MAX_BYTES = int(os.environ.get("MASK_MAX_BYTES", 64 << 20))
 CATALOG_DIR = Path(os.environ.get("CATALOG_DIR", "/catalogs"))
 NER_MODEL = os.environ.get("NER_MODEL", "en_core_web_md")  # spaCy model for person names; empty disables NER
 NER_CASE = os.environ.get("NER_CASE", "lower")  # nonnymizer bench: lower for en_core_web_md, title for en_core_web_trf
+MASK_MODE = os.environ.get("MASK_MODE", "synthetic")  # synthetic (realistic fakes) or placeholder (__EMAIL_ADDRESS__)
+if MASK_MODE not in ("synthetic", "placeholder"):
+    raise SystemExit(f"MASK_MODE must be synthetic or placeholder, not {MASK_MODE!r}")
 
 DENY = {
     ("sts", a) for a in ("AssumeRole", "AssumeRoleWithSAML", "AssumeRoleWithWebIdentity", "AssumeRoot",
@@ -54,12 +57,12 @@ FORMATS = {"json": "json", "jsonl": "jsonl", "ndjson": "jsonl", "yaml": "yaml", 
 _resolver = EndpointResolver(Loader().load_data("endpoints"))
 
 
-def load_engine(catalog_dir, ner_model=NER_MODEL, ner_case=NER_CASE):
+def load_engine(catalog_dir, ner_model=NER_MODEL, ner_case=NER_CASE, mode=MASK_MODE):
     """nonnymizer with its built-in PII and credential catalogs, every extra catalog *.json in catalog_dir, and spaCy
     person-name NER unless ner_model is empty. A missing spaCy or model fails startup rather than masking less."""
     extra = sorted(catalog_dir.glob("*.json"))
     ner = SpacyNER(ner_model, case=ner_case) if ner_model else None
-    return Engine(Catalog.load([DEFAULT_PATH, *extra], credentials=True), config=Config(mask_keys=True), ner=ner)
+    return Engine(Catalog.load([DEFAULT_PATH, *extra], credentials=True), config=Config(mask_keys=True, replace=mode), ner=ner)
 
 
 _engine = load_engine(CATALOG_DIR)
@@ -172,9 +175,10 @@ def mask_api(text):
 
 
 def unmask(text):
-    """Swap synthetic values from earlier masked responses back to real ones (JSON-escaped, whole tokens only)."""
+    """Swap replacement values from earlier masked responses back to real ones (JSON-escaped, whole tokens only).
+    nonnymizer stores only unique replacements: synthetic values and {n}-numbered placeholders, not fixed ones."""
     with _lock:
-        inv = {new: real for (mode, _, real), new in _engine.replacer.mapping.items() if mode == "synthetic"}
+        inv = {new: real for (_, _, real), new in _engine.replacer.mapping.items()}
     if not inv:
         return text
     # ponytail: regex rebuilt per request, O(map size); cache by map length if it gets slow
@@ -281,20 +285,26 @@ async def s3_object(h, query, key, up, close):
 
 
 proxy_app = Starlette(routes=[Route("/{path:path}", proxy, methods=["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"])])
+MASKED = {
+    "synthetic": """replaced with synthetic values
+  (user1@example.com, 10.0.0.1, fake names). Never present them as real data.
+- Synthetic values can be reused in later Logs and Athena requests (filter patterns, queries); the proxy swaps them
+  back to the real values. They match nothing in S3 keys or other services.""",
+    "placeholder": """replaced with placeholders
+  such as __EMAIL_ADDRESS__, __IP4_ADDRESS__ or __FULL_NAME__. The same placeholder stands for different real values,
+  so do not count, compare or reuse them in later requests.""",
+}[MASK_MODE]
 GUIDE = f"""AWS access through a masking proxy.
 Setup: call list_accounts, write aws_config to ~/.aws/config and aws_credentials to ~/.aws/credentials, then use the
 aws CLI or boto3 with --profile <name> / boto3.Session(profile_name=<name>). There is no default profile.
 Rules:
-- PII in S3 text object bodies, CloudWatch Logs events and Athena query results is replaced with synthetic values
-  (user1@example.com, 10.0.0.1, fake names). Never present them as real data.
-- Synthetic values can be reused in later Logs and Athena requests (filter patterns, queries); the proxy swaps them
-  back to the real values. They match nothing in S3 keys or other services.
+- PII in S3 text object bodies, CloudWatch Logs events and Athena query results is {MASKED}
 - Fetch text objects whole: aws s3 cp or get_object. Ranged or multipart GETs of text objects get 403 (boto3
   download_file splits objects over 8 MB). Text objects over {MASK_MAX_BYTES >> 20} MB cannot be read.
 - Binary objects (gz, parquet, pdf, images) are returned unmasked. Other API responses (listings, metadata) are not masked.
 - Calls that return credentials (sts AssumeRole/GetSessionToken/GetFederationToken, iam CreateAccessKey, ...),
   logs StartLiveTail and GetLogObject are blocked. Presigned URLs do not work.
-- A proxy restart invalidates synthetic values from earlier responses; re-read the data."""
+- A proxy restart invalidates replacement values from earlier responses; re-read the data."""
 
 mcp = MCPServer("aws-mcp", instructions=GUIDE)
 

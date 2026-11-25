@@ -113,3 +113,10 @@ def test_ner_masks_free_text_names():
     out = json.loads(server.mask_api(json.dumps({"results": [[{"field": "@message", "value": msg}]]})))
     value = out["results"][0][0]["value"]
     assert "Williamson" not in value and "Goals plugin" in value
+
+
+def test_placeholder_mode():
+    from pathlib import Path
+    e = server.load_engine(Path("/nonexistent"), ner_model="", mode="placeholder")
+    out, _ = e.mask_text('{"m": "login dave.ph@corp.example.org from 81.2.3.4"}', "json")
+    assert json.loads(out)["m"] == "login __EMAIL_ADDRESS__ from __IP4_ADDRESS__"

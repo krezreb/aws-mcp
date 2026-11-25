@@ -11,6 +11,7 @@ services:
     volumes:
       -  ~/.local/awstempcreds:/awscreds:ro
     environment:
+      - MASK_MODE=${MASK_MODE:-synthetic}  # synthetic (realistic fakes) or placeholder (__EMAIL_ADDRESS__)
       - NER_CASE=${NER_CASE:-lower}  # title for en_core_web_trf
       - HTTPS_PROXY
       - NO_PROXY

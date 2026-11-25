@@ -16,6 +16,7 @@ make up NETWORK=agent_net,other  # also join existing Docker networks (comma sep
 make down
 make up NER_MODEL=en_core_web_trf NER_CASE=title NER_TORCH=cpu  # more accurate names, slower, bigger image
 make up NER_MODEL=                                              # no NER
+make up MASK_MODE=placeholder                                   # __EMAIL_ADDRESS__ instead of fake values
 ```
 
 `NER_MODEL`, `NER_MODEL_VERSION` and `NER_TORCH` are build arguments. `make up` rebuilds the image, so changing them takes effect. `NER_CASE` is read at runtime.
