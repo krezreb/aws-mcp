@@ -31,7 +31,7 @@ from starlette.routing import Route
 CREDS_DIR = Path(os.environ.get("AWSCREDS_DIR", "/awscreds"))
 PROFILES_FILE = Path(os.environ.get("AWS_PROFILES_FILE", "/awsprofiles/config"))
 PROXY_URL = os.environ.get("PROXY_URL", "http://aws-mcp:8080")
-MASK_MAX_BYTES = int(os.environ.get("MASK_MAX_BYTES", 64 << 20))
+MASK_MAX_BYTES = int(os.environ.get("MASK_MAX_BYTES", 2 << 20))  # NER masks ~45 KiB/s: 2 MiB stays under the 60 s SDK read timeout
 CATALOG_DIR = Path(os.environ.get("CATALOG_DIR", "/catalogs"))
 NER_MODEL = os.environ.get("NER_MODEL", "en_core_web_md")  # spaCy model for person names; empty disables NER
 NER_CASE = os.environ.get("NER_CASE", "lower")  # nonnymizer bench: lower for en_core_web_md, title for en_core_web_trf
@@ -58,11 +58,45 @@ FORMATS = {"json": "json", "jsonl": "jsonl", "ndjson": "jsonl", "yaml": "yaml", 
 _resolver = EndpointResolver(Loader().load_data("endpoints"))
 
 
+class FastNER:
+    """Wraps SpacyNER to skip work nonnymizer's layer walk makes redundant or that spaCy cannot do:
+    texts without letters, whole JSON documents (their string values are scanned as their own layers), and texts
+    over spaCy's length limit, which are split at whitespace into pieces of at most NER_PIECE characters."""
+    NER_PIECE = 50_000
+
+    def __init__(self, ner):
+        self.ner = ner
+
+    @staticmethod
+    def _json_doc(t):
+        if t[:1] not in "{[":
+            return False
+        try:
+            json.loads(t)
+            return True
+        except ValueError:
+            return False
+
+    def find(self, texts):
+        out, jobs = [[] for _ in texts], []  # jobs: (text index, piece offset, piece)
+        for i, t in enumerate(texts):
+            if not any(c.isalpha() for c in t) or self._json_doc(t.strip()):
+                continue
+            start = 0
+            while start < len(t):
+                end = len(t) if len(t) - start <= self.NER_PIECE else (t.rfind(" ", start, start + self.NER_PIECE) + 1 or start + self.NER_PIECE)
+                jobs.append((i, start, t[start:end]))
+                start = end
+        for (i, off, _), spans in zip(jobs, self.ner.find([p for _, _, p in jobs])):
+            out[i] += [(s + off, e + off) for s, e in spans]
+        return out
+
+
 def load_engine(catalog_dir, ner_model=NER_MODEL, ner_case=NER_CASE, mode=MASK_MODE):
     """nonnymizer with its built-in PII and credential catalogs, every extra catalog *.json in catalog_dir, and spaCy
     person-name NER unless ner_model is empty. A missing spaCy or model fails startup rather than masking less."""
     extra = sorted(catalog_dir.glob("*.json"))
-    ner = SpacyNER(ner_model, case=ner_case) if ner_model else None
+    ner = FastNER(SpacyNER(ner_model, case=ner_case)) if ner_model else None
     catalog = Catalog.load([DEFAULT_PATH, *extra], credentials=True)
     if mode == "numbered":
         # __X__ -> __X_{n}__ for every category. Credentials stay a fixed __CREDENTIAL__: numbering them would let the
@@ -227,7 +261,8 @@ async def proxy(request):
     if (service, op) in DENY:
         return error(h, service, 403, "AccessDenied", f"{service}:{op} is blocked by aws-mcp")
     if service in UNMASK_SERVICES and body:
-        body = unmask(body.decode("utf-8")).encode("utf-8")
+        # off the event loop: unmask waits on the masking lock, which a long mask (NER on a big page) can hold
+        body = (await anyio.to_thread.run_sync(unmask, body.decode("utf-8"))).encode("utf-8")
 
     host, sign_region = endpoint(service, region)
     raw_path = request.scope["raw_path"].decode("latin-1")

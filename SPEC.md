@@ -27,7 +27,7 @@ The agent writes the config returned by `list_accounts` to `~/.aws/config` and `
 region = eu-central-1
 endpoint_url = http://aws-mcp:8080
 s3 =
-  multipart_threshold = 64MB
+  multipart_threshold = 2MB
 
 # ~/.aws/credentials
 [innocraftnonprod]
@@ -106,8 +106,8 @@ Nothing else is masked. That includes URLs, S3 listings, object keys, and metada
 - **Text objects:**
   - They are masked in full and returned with a new `Content-Length`.
   - `x-amz-checksum-*`, `Content-MD5` and `Content-Range` headers are removed.
-  - A text object larger than `MASK_MAX_BYTES` (default 64 MiB) returns 403.
-  - A ranged or `partNumber` GET of a text object returns 403, because masking changes byte offsets. A range that covers the whole object is allowed: `aws s3 cp s3://b/k -` sends `Range: bytes=0-`. The generated config sets the CLI `multipart_threshold` to the same 64 MB, so `aws s3 cp` never sends ranged GETs for objects the proxy can mask.
+  - A text object larger than `MASK_MAX_BYTES` (default 2 MiB) returns 403. With NER, masking runs at about 45 KiB/s, so 2 MiB finishes inside the SDKs' default 60 s read timeout. A slower response makes the client time out and retry, which queues the same work again.
+  - A ranged or `partNumber` GET of a text object returns 403, because masking changes byte offsets. A range that covers the whole object is allowed: `aws s3 cp s3://b/k -` sends `Range: bytes=0-`. The generated config sets the CLI `multipart_threshold` to the same size, so `aws s3 cp` never sends ranged GETs for objects the proxy can mask.
 - Objects stored with a `Content-Encoding` (for example gzip) are decoded before sniffing and returned decoded.
 
 ### Reverse map
@@ -155,10 +155,11 @@ The MCP server has one tool, `list_accounts`. It returns:
 | `NER_MODEL` | `en_core_web_md` | spaCy model for person names; empty disables NER |
 | `NER_CASE` | `lower` | case the NER model sees: `none`, `lower` or `title` |
 | `PROXY_URL` | `http://aws-mcp:8080` | endpoint written into generated agent config |
-| `MASK_MAX_BYTES` | `67108864` | largest text object masked |
+| `MASK_MAX_BYTES` | `2097152` | largest text object masked |
 
 ## Known limits
 
+- NER throughput (about 45 KiB/s with `en_core_web_md`) bounds masked response size. A Logs page is at most 1 MB (about 25 s). A Logs Insights `GetQueryResults` with many large rows can still exceed the client's 60 s read timeout. If that happens, lower the query's `limit`.
 - Masking does not hold against an adversarial agent. An Athena or Logs Insights query can transform personal data so that detection misses it, for example `reverse(email)`. This is true with or without the reverse map.
 - Compressed S3 objects stored without `Content-Encoding` (for example `.gz` log exports) count as binary and pass through unmasked.
 - Request bodies are buffered in memory. CLI multipart parts are 8 MB, but a single very large PutObject uses that much memory.

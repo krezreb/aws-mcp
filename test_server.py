@@ -129,3 +129,20 @@ def test_numbered_mode_round_trip(monkeypatch):
                                  'password=Correct-Horse-1"}', "json"))["m"]
     assert out == "__EMAIL_ADDRESS_1__ __EMAIL_ADDRESS_2__ __EMAIL_ADDRESS_1__ password=__CREDENTIAL__"
     assert json.loads(server.unmask('{"f": "__EMAIL_ADDRESS_2__ __CREDENTIAL__"}'))["f"] == "b.num@corp.example.org __CREDENTIAL__"
+
+
+def test_fast_ner_skips_and_splits():
+    calls = []
+
+    class Fake:
+        def find(self, texts):
+            calls.extend(texts)
+            return [[(t.index("Sally"), t.index("Sally") + 5)] if "Sally" in t else [] for t in texts]
+
+    ner = server.FastNER(Fake())
+    ner.NER_PIECE = 20
+    long = "aaaa bbbb cccc dddd eeee Sally ffff"
+    out = ner.find(["12345", '{"m": "Sally"}', "hi Sally", long])
+    assert out[:3] == [[], [], [(3, 8)]]
+    assert [long[s:e] for s, e in out[3]] == ["Sally"]
+    assert "12345" not in calls and '{"m": "Sally"}' not in calls and all(len(c) <= 20 for c in calls)
