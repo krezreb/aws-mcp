@@ -86,7 +86,8 @@ Nothing else is masked. That includes URLs, S3 listings, object keys, and metada
 
 ### How
 
-- One long-lived `nonnymizer.Engine` serves every account, with `mask_keys=True`. It uses nonnymizer's built-in PII and credential catalogs, plus every `*.json` catalog in `CATALOG_DIR` (default `/catalogs`, mounted from `./catalogs`). Extra catalogs use nonnymizer's catalog format and take effect after a restart.
+- One long-lived `nonnymizer.Engine` serves every account, with `mask_keys=True`. It uses nonnymizer's built-in PII and credential catalogs, plus every `*.json` catalog in `CATALOG_DIR` (default `/catalogs`). The image copies the repository's `catalogs/` folder there, so the catalogs never depend on a host mount, and editing them takes a rebuild. Extra catalogs use nonnymizer's catalog format.
+- The image runs Python 3.14 with spaCy, thinc and numpy pinned to the versions the tests use. NER scores borderline names close to its threshold, so other library versions can flip a name between masked and unmasked.
 - `MASK_MODE` picks the replacement style:
   - `synthetic` uses realistic fake values. Each real value gets its own fake value, so the agent can count, compare and reuse them.
   - `placeholder` uses fixed markers such as `__EMAIL_ADDRESS__`. Every email becomes the same marker, so the reverse map does nothing.

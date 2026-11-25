@@ -2,3 +2,7 @@ mcp>=2.3,<3
 botocore>=1.44
 httpx>=0.28,<1
 uvicorn>=0.54
+# NER results depend on these numeric libraries; pinned to the versions the tests ran with
+spacy==3.8.18
+thinc==8.3.14
+numpy==2.5.5
