@@ -23,10 +23,9 @@ make up MASK_MODE=placeholder                                   # __EMAIL_ADDRES
 
 `NER_MODEL`, `NER_MODEL_VERSION` and `NER_TORCH` are build arguments. `make up` rebuilds the image, so changing them takes effect. `NER_CASE` is read at runtime.
 
-Accounts come from two read-only mounts. Use either one, or both:
+Accounts come from `~/.local/awstempcreds` on the host, which `compose.yaml` mounts read-only at `/awscreds`. It holds one `<name>_<account id>/` folder per account, with STS credentials in `creds.json` that a host process refreshes. The account name is the part before `_`. Run `make up` as the user that owns that folder: with `sudo`, `~` points at root's home and the mount comes up empty.
 
-- `${AWSCREDS_HOST_DIR:-/awscreds}` mounts at `/awscreds`. It holds one `<name>_<account id>/creds.json` per account: STS credentials that a host process refreshes.
-- `${AWSPROFILES_HOST_DIR:-./profiles}` mounts at `/awsprofiles`. Its `config` file is a standard AWS config file with one profile per account, for example an EC2 instance profile assuming a role in each account. Start from `profiles/config.example`. On EC2, set the instance's IMDSv2 hop limit to 2 so the container can reach instance metadata.
+Instance profile accounts (an AWS config file with one profile per account, for example an EC2 instance profile assuming a role in each account) are supported but not mounted by default. To use them, add a volume holding a `config` file at `/awsprofiles`, for example `- ./profiles:/awsprofiles:ro`, starting from `profiles/config.example`. On EC2, set the instance's IMDSv2 hop limit to 2 so the container can reach instance metadata.
 
 Extra masking patterns go in `catalogs/*.json` (nonnymizer catalog format). They are copied into the image at `/catalogs`, so run `make up` again (it rebuilds) after changing them. `catalogs/person-name-fields.json` masks JSON `"name"` values.
 
