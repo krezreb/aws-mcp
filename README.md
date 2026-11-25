@@ -14,7 +14,11 @@ git submodule update --init
 make up                          # docker compose up -d --build
 make up NETWORK=agent_net,other  # also join existing Docker networks (comma separated)
 make down
+make up NER_MODEL=en_core_web_trf NER_CASE=title NER_TORCH=cpu  # more accurate names, slower, bigger image
+make up NER_MODEL=                                              # no NER
 ```
+
+`NER_MODEL`, `NER_MODEL_VERSION` and `NER_TORCH` are build arguments. `make up` rebuilds the image, so changing them takes effect. `NER_CASE` is read at runtime.
 
 Accounts come from two read-only mounts. Use either one, or both:
 

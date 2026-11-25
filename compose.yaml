@@ -1,10 +1,17 @@
 services:
   aws-mcp:
-    build: .
+    build:
+      context: .
+      args:
+        # Rebuild after changing: the model is installed into the image. NER_MODEL= (empty) disables NER.
+        NER_MODEL: ${NER_MODEL-en_core_web_md}
+        NER_MODEL_VERSION: ${NER_MODEL_VERSION:-3.8.0}
+        NER_TORCH: ${NER_TORCH:-}  # cpu for en_core_web_trf
     restart: unless-stopped
     volumes:
       -  ~/.local/awstempcreds:/awscreds:ro
     environment:
+      - NER_CASE=${NER_CASE:-lower}  # title for en_core_web_trf
       - HTTPS_PROXY
       - NO_PROXY
     networks: [agents, egress]
