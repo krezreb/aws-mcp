@@ -344,6 +344,10 @@ MASKED = {
 - Numbered placeholders can be reused in later Logs and Athena requests (filter patterns, queries); the proxy swaps
   them back to the real values. They match nothing in S3 keys or other services. __CREDENTIAL__ is never numbered.""",
 }[MASK_MODE]
+def _ops(pairs):
+    return ", ".join(f"{svc}:{op}" for svc, op in sorted(pairs))
+
+
 GUIDE = f"""AWS access through a masking proxy.
 Setup: call list_accounts, write aws_config to ~/.aws/config and aws_credentials to ~/.aws/credentials, then use the
 aws CLI or boto3 with --profile <name> / boto3.Session(profile_name=<name>). There is no default profile.
@@ -351,9 +355,12 @@ Rules:
 - PII in S3 text object bodies, CloudWatch Logs events and Athena query results is {MASKED}
 - Fetch text objects whole: aws s3 cp or get_object. Ranged or multipart GETs of text objects get 403 (boto3
   download_file splits objects over 8 MB). Text objects over {MASK_MAX_BYTES >> 20} MB cannot be read.
-- Binary objects (gz, parquet, pdf, images) are returned unmasked. Other API responses (listings, metadata) are not masked.
-- Calls that return credentials (sts AssumeRole/GetSessionToken/GetFederationToken, iam CreateAccessKey, ...),
-  logs StartLiveTail and GetLogObject are blocked. Presigned URLs do not work.
+- Masked calls, and only these: s3:GetObject (UTF-8 text bodies), {_ops(MASK_OPS)}.
+- Everything else passes through UNMASKED and may contain real PII: binary S3 objects (gz, parquet, pdf, images),
+  S3 listings, keys, tags and metadata, Logs and Athena describe/list/start calls, and every other service (DynamoDB
+  items, SQS/SNS messages, Secrets Manager and SSM values, Lambda environment variables, EC2 user data, tags, ...).
+  Prefer the masked calls for reading data, and do not repeat personal data from unmasked responses.
+- Blocked (403): {_ops(DENY)}. They return credentials or unmaskable streams. Presigned URLs do not work.
 - A proxy restart invalidates replacement values from earlier responses; re-read the data."""
 
 mcp = MCPServer("aws-mcp", instructions=GUIDE)

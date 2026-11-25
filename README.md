@@ -43,14 +43,68 @@ Attach the agent container to the `aws-mcp-agents` network only. That network ha
 
 ```bash
 aws --profile innocraftnonprod s3 cp s3://bucket/app.log -
-aws --profile innocraftnonprod logs filter-log-events --log-group-name /app/x --filter-pattern '"user1@example.com"'
+aws --profile innocraftnonprod logs filter-log-events --log-group-name /app/x --filter-pattern '"__EMAIL_ADDRESS_1__"'
 ```
 
 ```python
 boto3.Session(profile_name="innocraftnonprod").client("athena").get_query_results(QueryExecutionId=qid)
 ```
 
-Synthetic values from masked responses can be used in later Logs and Athena requests. The proxy swaps them back to the real values before sending the request to AWS.
+Masked values from responses (numbered placeholders, or synthetic values with `MASK_MODE=synthetic`) can be used in later Logs and Athena requests. The proxy swaps them back to the real values before sending the request to AWS.
+
+## What is masked
+
+Masking applies only to the calls listed as masked below. Everything else passes through unchanged, so treat every other response as raw data.
+
+### Masked with nonnymizer
+
+| Service | Operation | What is masked | Notes |
+| - | - | - | - |
+| S3 | `GetObject` (`aws s3 cp`, `get_object`) | object body, if it is UTF-8 text | Format is chosen by key extension: `.json`, `.jsonl`/`.ndjson`, `.yaml`/`.yml`, otherwise text. Objects stored with `Content-Encoding` (for example gzip) are decoded first. |
+| CloudWatch Logs | `GetLogEvents` | event messages | |
+| CloudWatch Logs | `FilterLogEvents` | event messages | |
+| CloudWatch Logs | `GetQueryResults` (Logs Insights) | every result field | |
+| CloudWatch Logs | `GetLogRecord` | the log record | |
+| Athena | `GetQueryResults` | every result cell | Results downloaded from the S3 output location are masked as S3 objects. |
+
+In a masked response, every string is checked: emails, IP addresses, phone numbers, dates of birth, payment cards, IBANs, postal addresses, credentials, person names (spaCy NER), and JSON `"name"` fields (`catalogs/person-name-fields.json`). Top-level pagination tokens (`nextToken` and the like) are left intact.
+
+### Masking limits on those calls
+
+| Case | Result |
+| - | - |
+| Binary S3 object (zip, parquet, pdf, images; also `.gz` stored without `Content-Encoding`) | **passed through unmasked** |
+| Text S3 object larger than `MASK_MAX_BYTES` (2 MiB) | refused with 403 |
+| Ranged or `partNumber` GET of a text S3 object (multipart downloads, boto3 `download_file` above 8 MB) | refused with 403; a range covering the whole object is allowed |
+| Response nonnymizer cannot mask safely | refused with 403, never sent unmasked |
+
+### Not masked: passed through unchanged
+
+Every other call is forwarded unchanged. Examples:
+
+| Service | Calls |
+| - | - |
+| S3 | `ListBuckets`, `ListObjectsV2`, `HeadObject`, object keys and metadata, tags, bucket policies, `PutObject` and other writes |
+| CloudWatch Logs | `DescribeLogGroups`, `DescribeLogStreams`, `StartQuery`, `DescribeQueries`, metric filters, subscriptions |
+| Athena | `StartQueryExecution`, `GetQueryExecution`, `ListQueryExecutions`, catalogs and workgroups |
+| STS | `GetCallerIdentity` |
+| IAM, EC2, RDS, Lambda, DynamoDB, SQS, SNS, Secrets Manager, SSM, CloudWatch metrics, and all other services | every call |
+
+So DynamoDB items, SQS and SNS messages, Secrets Manager and SSM parameter values, Lambda environment variables, EC2 user data and resource tags all reach the agent unmasked. To mask a call that isn't listed, add it to `MASK_OPS` in `server.py`.
+
+### Blocked
+
+These calls return 403 from the proxy:
+
+| Service | Operations | Why |
+| - | - | - |
+| STS | `AssumeRole`, `AssumeRoleWithSAML`, `AssumeRoleWithWebIdentity`, `AssumeRoot`, `GetSessionToken`, `GetFederationToken` | would hand the agent real credentials that bypass the proxy |
+| IAM | `CreateAccessKey` | same |
+| SSO | `GetRoleCredentials` | same |
+| Cognito Identity | `GetCredentialsForIdentity` | same |
+| CloudWatch Logs | `StartLiveTail`, `GetLogObject` | streaming responses that cannot be masked |
+
+Presigned URLs do not work through the proxy.
 
 ## Develop
 

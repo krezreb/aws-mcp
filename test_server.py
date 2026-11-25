@@ -74,6 +74,7 @@ def test_list_accounts(tmp_path, monkeypatch):
     assert r["accounts"] == [{"name": "acme", "account_id": "123456789012", "region": "eu-west-3"}]
     assert "[profile acme]" in r["aws_config"] and "aws_access_key_id = acme" in r["aws_credentials"]
     assert "Presigned URLs do not work" in server.mcp.instructions
+    assert "logs:GetQueryResults" in server.GUIDE and "sts:AssumeRole" in server.GUIDE and "UNMASKED" in server.GUIDE
 
 
 def test_profile_accounts(tmp_path, monkeypatch):
