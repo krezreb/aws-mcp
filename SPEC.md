@@ -88,9 +88,9 @@ Nothing else is masked. That includes URLs, S3 listings, object keys, and metada
 
 - One long-lived `nonnymizer.Engine` serves every account, with `mask_keys=True`. It uses nonnymizer's built-in PII and credential catalogs, plus every `*.json` catalog in `CATALOG_DIR` (default `/catalogs`, mounted from `./catalogs`). Extra catalogs use nonnymizer's catalog format and take effect after a restart.
 - `MASK_MODE` picks the replacement style:
-  - `synthetic` (the default) uses realistic fake values. Each real value gets its own fake value, so the agent can count, compare and reuse them.
+  - `synthetic` uses realistic fake values. Each real value gets its own fake value, so the agent can count, compare and reuse them.
   - `placeholder` uses fixed markers such as `__EMAIL_ADDRESS__`. Every email becomes the same marker, so the reverse map does nothing.
-  - `numbered` uses `__EMAIL_ADDRESS_1__`, `__FULL_NAME_2__` and so on. The same number always means the same real value, so the reverse map swaps them back like synthetic values. aws-mcp builds these from each category's placeholder template; a template that an extra catalog already numbers with `{n}` is kept.
+  - `numbered` (the default) uses `__EMAIL_ADDRESS_1__`, `__FULL_NAME_2__` and so on. The same number always means the same real value, so the reverse map swaps them back like synthetic values. aws-mcp builds these from each category's placeholder template; a template that an extra catalog already numbers with `{n}` is kept.
   - Credentials always become `__CREDENTIAL__` and are never numbered. Otherwise the reverse map could put a real secret into a query whose result echoes it back in a form detection misses.
 - Person names in any text are found by nonnymizer's spaCy NER (`NER_MODEL`, default `en_core_web_md`, with `NER_CASE=lower`). This needs the `names-ner` branch of nonnymizer, which the submodule tracks. Setting `NER_MODEL=` (empty) disables NER. If spaCy or the model is missing, startup fails instead of masking less. For `en_core_web_trf`, set `NER_CASE=title` and install a CPU build of torch.
 - `catalogs/person-name-fields.json` masks the value of every JSON `"name"` field as a person name, because nonnymizer's built-in patterns cannot find bare names. Other fields, such as `domain`, are left alone.
@@ -151,7 +151,7 @@ The MCP server has one tool, `list_accounts`. It returns:
 | `AWSCREDS_DIR` | `/awscreds` | credential directory |
 | `AWS_PROFILES_FILE` | `/awsprofiles/config` | AWS config file with account profiles |
 | `CATALOG_DIR` | `/catalogs` | extra nonnymizer catalogs (`*.json`) |
-| `MASK_MODE` | `synthetic` | `synthetic`, `placeholder` or `numbered` replacements |
+| `MASK_MODE` | `numbered` | `synthetic`, `placeholder` or `numbered` replacements |
 | `NER_MODEL` | `en_core_web_md` | spaCy model for person names; empty disables NER |
 | `NER_CASE` | `lower` | case the NER model sees: `none`, `lower` or `title` |
 | `PROXY_URL` | `http://aws-mcp:8080` | endpoint written into generated agent config |

@@ -36,7 +36,7 @@ CATALOG_DIR = Path(os.environ.get("CATALOG_DIR", "/catalogs"))
 NER_MODEL = os.environ.get("NER_MODEL", "en_core_web_md")  # spaCy model for person names; empty disables NER
 NER_CASE = os.environ.get("NER_CASE", "lower")  # nonnymizer bench: lower for en_core_web_md, title for en_core_web_trf
 # synthetic (realistic fakes), placeholder (__EMAIL_ADDRESS__) or numbered (__EMAIL_ADDRESS_1__, one number per value)
-MASK_MODE = os.environ.get("MASK_MODE", "synthetic")
+MASK_MODE = os.environ.get("MASK_MODE", "numbered")
 if MASK_MODE not in ("synthetic", "placeholder", "numbered"):
     raise SystemExit(f"MASK_MODE must be synthetic, placeholder or numbered, not {MASK_MODE!r}")
 
