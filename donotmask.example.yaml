@@ -1,0 +1,9 @@
+# Unmasked exceptions: copy to ~/.config/aws-mcp/donotmask.yaml (mounted read-only at /config).
+# Matching responses pass through UNMASKED and give the agent real data. Edits apply without a restart.
+# Globs: * and ? stay within one / segment, ** crosses segments. A rule is a glob, or
+# {pattern: glob, accounts: [names]} to apply it only in those accounts.
+s3:                                    # bucket/key, for GetObject
+  - static-assets-bucket/**
+  - {pattern: "app-exports/public/*.csv", accounts: [innocraftnonprod]}
+log_groups:                            # log group name, for GetLogEvents and FilterLogEvents
+  - /aws/lambda/healthcheck-*

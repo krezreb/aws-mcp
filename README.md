@@ -3,7 +3,7 @@
 aws-mcp lets an LLM agent in another container call AWS in several accounts with the normal `aws` CLI or boto3. The agent never holds real credentials. Personal data in S3 object bodies, CloudWatch Logs events and Athena query results is masked with [nonnymizer](https://github.com/krezreb/nonnymizer).
 
 - Port 8080: SigV4 re-signing proxy. The agent points `endpoint_url` here.
-- Port 8000: MCP server at `/mcp`, with one tool, `list_accounts`.
+- Port 8000: MCP server at `/mcp`, with two tools: `list_accounts`, and `list_notmasked`, which shows the unmasked exceptions.
 
 See [SPEC.md](SPEC.md) for the design, masking rules and known limits.
 
@@ -85,6 +85,25 @@ In a masked response, every string is checked: emails, IP addresses, phone numbe
 | Text S3 object larger than `MASK_MAX_BYTES` (2 MiB) | refused with 403 |
 | Ranged or `partNumber` GET of a text S3 object (multipart downloads, boto3 `download_file` above 8 MB) | refused with 403; a range covering the whole object is allowed |
 | Response nonnymizer cannot mask safely | refused with 403, never sent unmasked |
+
+### Unmasked exceptions
+
+The operator can exempt S3 objects and log groups from masking in `~/.config/aws-mcp/donotmask.yaml` on the host (`AWS_MCP_CONFIG_DIR` overrides the folder). `compose.yaml` mounts the folder read-only at `/config`, so the agent cannot edit it. Start from `donotmask.example.yaml`:
+
+```yaml
+s3:                                    # bucket/key, for GetObject
+  - static-assets-bucket/**
+  - {pattern: "app-exports/public/*.csv", accounts: [innocraftnonprod]}
+log_groups:                            # log group name, for GetLogEvents and FilterLogEvents
+  - /aws/lambda/healthcheck-*
+```
+
+- Globs: `*` and `?` stay within one `/` segment, `**` crosses segments. A pattern must match the whole bucket/key or log group name.
+- `accounts` limits a rule to those accounts. Without it the rule applies to every account.
+- Matching responses pass through unmasked, with no size or range limits.
+- The file is read again on every matching request, so edits apply without a restart. A file that is invalid at startup stops the proxy. A file that becomes invalid later exempts nothing until it is fixed, and the proxy logs a warning.
+- Agents can see the rules with the MCP tool `list_notmasked` (optional `account` argument). It returns `{"s3": [globs], "log_groups": [globs]}`, read from the current file.
+- Logs Insights and Athena `GetQueryResults` are always masked: those requests carry only a query id, not the log group or table.
 
 ### Not masked: passed through unchanged
 

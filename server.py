@@ -1,6 +1,7 @@
 """aws-mcp: SigV4 re-signing proxy that masks PII with nonnymizer, plus an MCP server listing accounts. See SPEC.md."""
 import asyncio
 import codecs
+import glob
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import anyio
 import botocore.session
 import httpx
 import uvicorn
+import yaml
 from botocore.auth import S3SigV4Auth, SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.configloader import load_config
@@ -34,6 +36,7 @@ PROFILES_FILE = Path(os.environ.get("AWS_PROFILES_FILE", "/awsprofiles/config"))
 PROXY_URL = os.environ.get("PROXY_URL", "http://aws-mcp:8080")
 MASK_MAX_BYTES = int(os.environ.get("MASK_MAX_BYTES", 2 << 20))  # NER masks ~45 KiB/s: 2 MiB stays under the 60 s SDK read timeout
 CATALOG_DIR = Path(os.environ.get("CATALOG_DIR", "/catalogs"))
+DONOTMASK_FILE = Path(os.environ.get("DONOTMASK_FILE", "/config/donotmask.yaml"))  # operator exceptions, see donotmask.example.yaml
 NER_MODEL = os.environ.get("NER_MODEL", "en_core_web_md")  # spaCy model for person names; empty disables NER
 NER_CASE = os.environ.get("NER_CASE", "lower")  # nonnymizer bench: lower for en_core_web_md, title for en_core_web_trf
 # synthetic (realistic fakes), placeholder (__EMAIL_ADDRESS__) or numbered (__EMAIL_ADDRESS_1__, one number per value)
@@ -49,6 +52,7 @@ DENY = {
 MASK_OPS = {("logs", "GetLogEvents"), ("logs", "FilterLogEvents"), ("logs", "GetQueryResults"),
             ("logs", "GetLogRecord"), ("athena", "GetQueryResults")}
 UNMASK_SERVICES = {"logs", "athena"}
+LOG_GROUP_OPS = {"GetLogEvents", "FilterLogEvents"}  # masked logs calls whose request names the log group
 # headers the client signed or that the hop owns; everything else is forwarded and re-signed
 DROP_REQ = {"host", "authorization", "x-amz-date", "x-amz-security-token", "x-amz-content-sha256", "content-length",
             "connection", "transfer-encoding", "expect"}
@@ -114,6 +118,57 @@ def load_engine(catalog_dir, ner_model=NER_MODEL, ner_case=NER_CASE, mode=MASK_M
     return Engine(catalog, config=Config(mask_keys=True, replace=replace), ner=ner)
 
 
+def load_unmasked(path):
+    """{kind: [(regex, accounts or None, glob)]} for kinds s3 (bucket/key) and log_groups; {} when the file is missing.
+    Globs: * and ? stay within one / segment, ** crosses segments. Raises on anything malformed."""
+    if not path.is_file():
+        return {}
+    doc = yaml.safe_load(path.read_text()) or {}
+    if not isinstance(doc, dict) or set(doc) - {"s3", "log_groups"}:
+        raise ValueError(f"{path}: top-level keys must be s3 and log_groups")
+    out = {}
+    for kind, rules in doc.items():
+        if not isinstance(rules, list | None):
+            raise ValueError(f"{path}: {kind} must be a list")
+        out[kind] = []
+        for r in rules or []:
+            r = {"pattern": r} if isinstance(r, str) else r
+            accts = r.get("accounts") if isinstance(r, dict) else None
+            if (not isinstance(r, dict) or set(r) - {"pattern", "accounts"} or not isinstance(r.get("pattern"), str)
+                    or not (accts is None or isinstance(accts, list) and all(isinstance(a, str) for a in accts))):
+                raise ValueError(f"{path}: bad {kind} rule {r!r}: want a glob or {{pattern: glob, accounts: [names]}}")
+            rx = re.compile(glob.translate(r["pattern"], recursive=True, include_hidden=True, seps="/"))
+            out[kind].append((rx, None if accts is None else set(accts), r["pattern"]))
+    return out
+
+
+def unmasked(kind, name, account):
+    """True when an operator exception exempts this S3 bucket/key or log group from masking. Re-reads the file so
+    edits apply without a restart; a file that stopped parsing exempts nothing (fail closed)."""
+    if not name:
+        return False
+    try:
+        rules = load_unmasked(DONOTMASK_FILE)
+    except Exception as e:
+        print(f"aws-mcp: masking everything, {e}", flush=True)
+        return False
+    return any(rx.fullmatch(name) and (accts is None or account in accts) for rx, accts, _ in rules.get(kind, ()))
+
+
+def log_group(body):
+    """Log group name from a GetLogEvents/FilterLogEvents JSON request (logGroupName, or logGroupIdentifier as name or ARN)."""
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        return None
+    g = (doc.get("logGroupName") or doc.get("logGroupIdentifier") or "") if isinstance(doc, dict) else ""
+    return g.split(":log-group:", 1)[-1].removesuffix(":*") if g.startswith("arn:") else g
+
+
+try:
+    load_unmasked(DONOTMASK_FILE)
+except Exception as e:
+    raise SystemExit(f"invalid {DONOTMASK_FILE}: {e}")
 _engine = load_engine(CATALOG_DIR)
 _lock = threading.Lock()  # ponytail: global lock + unbounded in-memory map; per-account engines if throughput matters
 _http = httpx.AsyncClient(timeout=httpx.Timeout(60, read=300))
@@ -176,14 +231,14 @@ def action(headers, query, body):
 
 
 def get_object_key(method, service, path, query):
-    """The key when this is an S3 GetObject (path-style), else None."""
+    """bucket/key when this is an S3 GetObject (path-style), else None."""
     if service != "s3" or method != "GET":
         return None
     _, _, key = path.lstrip("/").partition("/")
     if not key or query.get("x-id", ["GetObject"]) != ["GetObject"]:
         return None
     ok = all(k in ("versionId", "x-id", "partNumber") or k.startswith("response-") for k in query)
-    return key if ok else None
+    return path.lstrip("/") if ok else None
 
 
 def is_text(head):
@@ -297,7 +352,8 @@ async def proxy(request):
         return error(h, service, 502, "BadGateway", f"upstream {host}: {e}")
     close = BackgroundTask(up.aclose)
 
-    if (service, op) in MASK_OPS and up.status_code == 200:
+    exempt = service == "logs" and op in LOG_GROUP_OPS and unmasked("log_groups", log_group(body), name)
+    if (service, op) in MASK_OPS and up.status_code == 200 and not exempt:
         text = (await up.aread()).decode("utf-8")
         await up.aclose()
         out = await anyio.to_thread.run_sync(mask_api, text)
@@ -306,7 +362,7 @@ async def proxy(request):
         return Response(out, 200, headers=resp_headers(up, {"content-length", "content-encoding", "x-amz-crc32"}))
 
     key = get_object_key(request.method, service, request.url.path, query)
-    if key and up.status_code in (200, 206):
+    if key and up.status_code in (200, 206) and not unmasked("s3", key, name):
         return await s3_object(h, query, key, up, close)
 
     return StreamingResponse(up.aiter_raw(), up.status_code, headers=resp_headers(up), background=close)
@@ -375,6 +431,8 @@ Rules:
   items, SQS/SNS messages, Secrets Manager and SSM values, Lambda environment variables, EC2 user data, tags, ...).
   Prefer the masked calls for reading data, and do not repeat personal data from unmasked responses.
 - Blocked (403): {_ops(DENY)}. They return credentials or unmaskable streams. Presigned URLs do not work.
+- The operator may exempt some S3 paths and log groups from masking: data from those is real. list_notmasked
+  shows which.
 - A proxy restart invalidates replacement values from earlier responses; re-read the data."""
 
 mcp = MCPServer("aws-mcp", instructions=GUIDE)
@@ -388,6 +446,15 @@ def list_accounts() -> dict:
     creds = "".join(f"[{n}]\naws_access_key_id = {n}\naws_secret_access_key = unused\n\n" for n in accts)
     return {"accounts": [{"name": n, "account_id": a["account_id"], "region": a["region"]} for n, a in accts.items()],
             "aws_config": config, "aws_credentials": creds}
+
+
+@mcp.tool(description="List the S3 bucket/key globs and log groups whose data aws-mcp returns UNMASKED (real values) "
+                      "in one account, or in every account when account is omitted. Globs: * and ? stay within one / "
+                      "segment, ** crosses segments.")
+def list_notmasked(account: str | None = None) -> dict:
+    rules = load_unmasked(DONOTMASK_FILE)
+    return {kind: [g for _, accts, g in rules.get(kind, ()) if accts is None or account is None or account in accts]
+            for kind in ("s3", "log_groups")}
 
 
 async def main():

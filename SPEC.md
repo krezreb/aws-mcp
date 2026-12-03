@@ -13,7 +13,7 @@ aws-mcp is one Docker container. It runs two listeners:
 | Port | Role |
 | - | - |
 | 8080 | SigV4 re-signing proxy for AWS API calls; an unsigned `GET /` returns `setup.sh`, which writes the same profiles as `list_accounts` |
-| 8000 | MCP server (streamable HTTP at `/mcp`) with a `list_accounts` tool |
+| 8000 | MCP server (streamable HTTP at `/mcp`) with `list_accounts` and `list_notmasked` tools |
 
 Neither listener has authentication. Only containers on the same private Docker network can reach them.
 
@@ -111,6 +111,10 @@ Nothing else is masked. That includes URLs, S3 listings, object keys, and metada
   - A ranged or `partNumber` GET of a text object returns 403, because masking changes byte offsets. A range that covers the whole object is allowed: `aws s3 cp s3://b/k -` sends `Range: bytes=0-`. The generated config sets the CLI `multipart_threshold` to the same size, so `aws s3 cp` never sends ranged GETs for objects the proxy can mask.
 - Objects stored with a `Content-Encoding` (for example gzip) are decoded before sniffing and returned decoded.
 
+### Unmasked exceptions
+
+`DONOTMASK_FILE` (default `/config/donotmask.yaml`, host `~/.config/aws-mcp/donotmask.yaml`) lists S3 `bucket/key` globs (`s3`) and log group globs (`log_groups`) whose responses pass through unmasked. Each rule is a glob or `{pattern, accounts}`. Globs are translated with `glob.translate(recursive=True, include_hidden=True)`: `*` stays within a `/` segment, `**` crosses segments. Log groups are matched for `GetLogEvents` and `FilterLogEvents` from the request's `logGroupName` or `logGroupIdentifier` (name or ARN). A missing file exempts nothing. A malformed file fails startup; one that breaks later exempts nothing (fail closed) and logs a warning. See README for the format.
+
 ### Reverse map
 
 nonnymizer's `Engine.replacer.mapping` holds `(mode, category, real) -> replacement`. It stores only replacements that are unique per real value: synthetic values and numbered placeholders. So the map can be inverted. Fixed placeholders such as `__EMAIL_ADDRESS__` or `__CREDENTIAL__` are not stored and are never reversed. Values are replaced only when they stand as whole tokens. The map lives in memory, so a restart makes synthetic values from earlier responses meaningless.
@@ -140,10 +144,12 @@ The container mounts a directory read-only at `/awsprofiles`. Its `config` file 
 
 ## MCP
 
-The MCP server has one tool, `list_accounts`. It returns:
+The MCP server has two tools. `list_accounts` returns:
 
 - `accounts`: `[{name, account_id, region}]`
 - `aws_config` and `aws_credentials`: file contents ready to write, as shown above. The endpoint is `PROXY_URL` (default `http://aws-mcp:8080`).
+
+`list_notmasked(account=None)` returns `{s3: [globs], log_groups: [globs]}` from `DONOTMASK_FILE`: the rules that apply to `account`, or every rule when it is omitted. It reads the file on each call and returns an error if the file is invalid.
 
 ## Configuration
 
@@ -157,6 +163,7 @@ The MCP server has one tool, `list_accounts`. It returns:
 | `NER_CASE` | `lower` | case the NER model sees: `none`, `lower` or `title` |
 | `PROXY_URL` | `http://aws-mcp:8080` | endpoint written into generated agent config |
 | `MASK_MAX_BYTES` | `2097152` | largest text object masked |
+| `DONOTMASK_FILE` | `/config/donotmask.yaml` | operator exceptions: S3 paths and log groups left unmasked |
 
 ## Known limits
 

@@ -24,8 +24,8 @@ def test_action_and_deny():
 
 
 def test_get_object_detection():
-    assert server.get_object_key("GET", "s3", "/b/dir/k.json", {"x-id": ["GetObject"]}) == "dir/k.json"
-    assert server.get_object_key("GET", "s3", "/b/k", {"versionId": ["1"]}) == "k"
+    assert server.get_object_key("GET", "s3", "/b/dir/k.json", {"x-id": ["GetObject"]}) == "b/dir/k.json"
+    assert server.get_object_key("GET", "s3", "/b/k", {"versionId": ["1"]}) == "b/k"
     assert server.get_object_key("GET", "s3", "/b", {"list-type": ["2"]}) is None
     assert server.get_object_key("GET", "s3", "/b/k", {"tagging": [""]}) is None
     assert server.get_object_key("HEAD", "s3", "/b/k", {}) is None
@@ -176,3 +176,30 @@ def test_setup_script(tmp_path, monkeypatch):
     (tmp_path / "it's_1").mkdir()
     (tmp_path / "it's_1" / "creds.json").write_text("{}")
     assert "it's" not in server.setup_script()
+
+
+def test_unmasked_exceptions(tmp_path, monkeypatch):
+    f = tmp_path / "donotmask.yaml"
+    monkeypatch.setattr(server, "DONOTMASK_FILE", f)
+    assert not server.unmasked("s3", "assets/x", "prod")  # no file: nothing exempt
+    f.write_text("""
+s3:
+  - assets/**
+  - {pattern: "logs/public/*.txt", accounts: [nonprod]}
+log_groups:
+  - /aws/lambda/hc-*
+""")
+    assert server.unmasked("s3", "assets/a/b/c.json", "prod")
+    assert server.unmasked("s3", "logs/public/a.txt", "nonprod")
+    assert not server.unmasked("s3", "logs/public/a.txt", "prod")  # other account
+    assert not server.unmasked("s3", "logs/public/sub/a.txt", "nonprod")  # * stays in one segment
+    assert not server.unmasked("s3", "assetsx/a", "prod")
+    arn = '{"logGroupIdentifier": "arn:aws:logs:eu-west-3:123:log-group:/aws/lambda/hc-1:*"}'
+    assert server.log_group(arn) == "/aws/lambda/hc-1"
+    assert server.unmasked("log_groups", server.log_group('{"logGroupName": "/aws/lambda/hc-1"}'), "prod")
+    assert not server.unmasked("log_groups", server.log_group('{"logGroupName": "/aws/lambda/app"}'), "prod")
+    assert not server.unmasked("log_groups", server.log_group("{}"), "prod")
+    assert server.list_notmasked("prod") == {"s3": ["assets/**"], "log_groups": ["/aws/lambda/hc-*"]}
+    assert server.list_notmasked()["s3"] == ["assets/**", "logs/public/*.txt"]
+    f.write_text("s3: [{pattern: assets/**, acounts: [prod]}]")  # typo: fail closed
+    assert not server.unmasked("s3", "assets/a", "prod")

@@ -10,6 +10,7 @@ services:
     restart: unless-stopped
     volumes:
       -  ~/.local/awstempcreds:/awscreds:ro
+      - ${AWS_MCP_CONFIG_DIR:-~/.config/aws-mcp}:/config:ro  # donotmask.yaml, see donotmask.example.yaml
     environment:
       - MASK_MODE=${MASK_MODE:-numbered}  # synthetic (fake values), placeholder (__EMAIL_ADDRESS__), numbered (__EMAIL_ADDRESS_1__)
       - NER_CASE=${NER_CASE:-lower}  # title for en_core_web_trf
