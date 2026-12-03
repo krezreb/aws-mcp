@@ -98,7 +98,8 @@ log_groups:                            # log group name, for GetLogEvents and Fi
   - /aws/lambda/healthcheck-*
 ```
 
-- Globs: `*` and `?` stay within one `/` segment, `**` crosses segments. A pattern must match the whole bucket/key or log group name.
+- Globs: `*` and `?` stay within one `/` segment, `**` crosses segments. A pattern must match the whole bucket/key or log group name. Globs work in the bucket name too.
+- Quote patterns that start with `*`, `&`, `!`, `{`, `[` or `?`, for example `- "*-investigator-results/**"`. Unquoted, YAML reads a leading `*` as an alias and the file fails to parse.
 - `accounts` limits a rule to those accounts. Without it the rule applies to every account.
 - Matching responses pass through unmasked, with no size or range limits.
 - The file is read again on every matching request, so edits apply without a restart. A file that is invalid at startup stops the proxy. A file that becomes invalid later exempts nothing until it is fixed, and the proxy logs a warning.
