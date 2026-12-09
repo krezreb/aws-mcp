@@ -6,12 +6,12 @@
 #   aws ec2 modify-instance-metadata-options --instance-id i-... --http-put-response-hop-limit 2
 
 # Assume a role in another account from the instance profile.
-[profile innocraftprod]
-role_arn = arn:aws:iam::725733176503:role/aws-mcp
+[profile acme-prod]
+role_arn = arn:aws:iam::111122223333:role/aws-mcp
 credential_source = Ec2InstanceMetadata
 region = eu-central-1
 
 # The instance role's own account: with no credentials in the profile, botocore falls back to instance metadata.
-[profile innocraftshared]
-aws_account_id = 785332935496
+[profile acme-shared]
+aws_account_id = 444455556666
 region = eu-central-1

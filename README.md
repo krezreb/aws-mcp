@@ -41,19 +41,19 @@ Attach the agent container to the `aws-mcp-agents` network only. That network ha
 3. Call AWS as usual, naming the account as the profile:
 
 ```bash
-aws --profile innocraftnonprod s3 cp s3://bucket/app.log -
-aws --profile innocraftnonprod logs filter-log-events --log-group-name /app/x --filter-pattern '"__EMAIL_ADDRESS_1__"'
+aws --profile acme-staging s3 cp s3://bucket/app.log -
+aws --profile acme-staging logs filter-log-events --log-group-name /app/x --filter-pattern '"__EMAIL_ADDRESS_1__"'
 ```
 
 ```python
-boto3.Session(profile_name="innocraftnonprod").client("athena").get_query_results(QueryExecutionId=qid)
+boto3.Session(profile_name="acme-staging").client("athena").get_query_results(QueryExecutionId=qid)
 ```
 
 Humans in an agent container can write the same profiles without MCP. The proxy serves a setup script on `GET /`:
 
 ```bash
 curl -s --noproxy aws-mcp http://aws-mcp:8080 | sh                          # asks which accounts on a terminal, else installs all
-curl -s --noproxy aws-mcp http://aws-mcp:8080 | sh -s -- innocraftnonprod   # only these accounts
+curl -s --noproxy aws-mcp http://aws-mcp:8080 | sh -s -- acme-staging   # only these accounts
 ```
 
 The script replaces profiles with the same name and keeps the others. `make up` prints both setup commands.
@@ -93,7 +93,7 @@ The operator can exempt S3 objects and log groups from masking in `~/.config/aws
 ```yaml
 s3:                                    # bucket/key, for GetObject
   - static-assets-bucket/**
-  - {pattern: "app-exports/public/*.csv", accounts: [innocraftnonprod]}
+  - {pattern: "app-exports/public/*.csv", accounts: [acme-staging]}
 log_groups:                            # log group name, for GetLogEvents and FilterLogEvents
   - /aws/lambda/healthcheck-*
 ```

@@ -23,26 +23,26 @@ The agent writes the config returned by `list_accounts` to `~/.aws/config` and `
 
 ```ini
 # ~/.aws/config
-[profile innocraftnonprod]
+[profile acme-staging]
 region = eu-central-1
 endpoint_url = http://aws-mcp:8080
 s3 =
   multipart_threshold = 2MB
 
 # ~/.aws/credentials
-[innocraftnonprod]
-aws_access_key_id = innocraftnonprod
+[acme-staging]
+aws_access_key_id = acme-staging
 aws_secret_access_key = unused
 ```
 
 The agent's code then runs unchanged, selecting an account by profile:
 
 ```bash
-aws --profile innocraftnonprod s3 cp s3://bucket/app.log -
+aws --profile acme-staging s3 cp s3://bucket/app.log -
 ```
 
 ```python
-boto3.Session(profile_name="innocraftnonprod").client("logs").filter_log_events(...)
+boto3.Session(profile_name="acme-staging").client("logs").filter_log_events(...)
 ```
 
 The config has no `[default]` profile, so every call must name an account.

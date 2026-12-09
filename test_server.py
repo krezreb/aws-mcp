@@ -6,9 +6,9 @@ import server
 
 
 def test_scope_parsing():
-    auth = ("AWS4-HMAC-SHA256 Credential=innocraftnonprod/20261124/eu-central-1/s3/aws4_request, "
+    auth = ("AWS4-HMAC-SHA256 Credential=acme-staging/20261124/eu-central-1/s3/aws4_request, "
             "SignedHeaders=host;x-amz-date, Signature=abc")
-    assert server.SCOPE.search(auth).groups() == ("innocraftnonprod", "eu-central-1", "s3")
+    assert server.SCOPE.search(auth).groups() == ("acme-staging", "eu-central-1", "s3")
 
 
 def test_endpoint_global_and_regional():

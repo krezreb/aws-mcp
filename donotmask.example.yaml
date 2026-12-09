@@ -6,6 +6,6 @@
 s3:                                    # bucket/key, for GetObject
   - static-assets-bucket/**
   - "*-investigator-results/**"
-  - {pattern: "app-exports/public/*.csv", accounts: [innocraftnonprod]}
+  - {pattern: "app-exports/public/*.csv", accounts: [acme-staging]}
 log_groups:                            # log group name, for GetLogEvents and FilterLogEvents
   - /aws/lambda/healthcheck-*
